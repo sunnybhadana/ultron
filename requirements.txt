@@ -1,0 +1,42 @@
+# ═══════════════════════════════════════════════════════════════════
+#  ULTRON — AI Knowledge Agent
+#  Python >= 3.10 required
+# ═══════════════════════════════════════════════════════════════════
+
+# ── Core ───────────────────────────────────────────────────────────
+typer>=0.9.0
+rich>=13.0.0
+python-dotenv>=1.0.0
+click>=8.0.0
+
+# ── Ingestors ──────────────────────────────────────────────────────
+PyMuPDF>=1.23.0                # PDF parsing (primary)
+pdfplumber>=0.10.0             # PDF tables fallback
+python-docx>=1.0.0             # DOCX parsing
+chardet>=5.0.0                 # File encoding detection
+beautifulsoup4>=4.12.0         # HTML parsing
+httpx>=0.25.0                  # HTTP client for web ingestion
+trafilatura>=1.6.0             # Smart web content extraction
+pytesseract>=0.3.10            # OCR for images & scanned PDFs
+Pillow>=10.0.0                 # Image processing
+pyyaml>=6.0.0                  # YAML parsing
+lxml>=4.9.0                    # XML/HTML parsing backend
+
+# ── Embeddings & Vector DB ────────────────────────────────────────
+sentence-transformers>=2.2.0   # Local embeddings (all-MiniLM-L6-v2)
+chromadb>=0.4.0                # Vector database (local, persistent)
+
+# ── LLM Providers ─────────────────────────────────────────────────
+anthropic>=0.25.0              # Claude API
+ollama>=0.1.0                  # Local Ollama (offline mode)
+
+# ── Desktop Automation Tools ──────────────────────────────────────
+pyautogui>=0.9.54              # Keyboard, mouse, screenshot control
+pyperclip>=1.8.0               # Clipboard access
+pygetwindow>=0.0.9             # Window management
+opencv-python>=4.8.0           # Image processing for screen analysis
+
+# ── Optional (install separately if needed) ───────────────────────
+# playwright>=1.40.0           # JS-rendered page fallback (run: playwright install)
+# textract                     # Legacy .doc support
+# openai>=1.0.0                # OpenAI LLM provider
