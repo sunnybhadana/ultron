@@ -51,11 +51,8 @@ class PDFIngestor(BaseIngestor):
                         'title': title,
                         'file_path': str(source),
                     }
-                    doc_obj = Document(
-                        content=text,
-                        metadata=metadata,
-                        source=source,
-                    )
+                    metadata['source'] = source
+                    doc_obj = Document(text=text, metadata=metadata)
                     documents.append(doc_obj)
 
             doc.close()
@@ -129,11 +126,8 @@ class PDFIngestor(BaseIngestor):
                             'file_path': str(source),
                             'extraction_method': 'pdfplumber',
                         }
-                        doc_obj = Document(
-                            content=text,
-                            metadata=metadata,
-                            source=source,
-                        )
+                        metadata['source'] = source
+                        doc_obj = Document(text=text, metadata=metadata)
                         documents.append(doc_obj)
 
                 logger.info(f"Successfully extracted {len(documents)} pages from PDF (pdfplumber): {source}")

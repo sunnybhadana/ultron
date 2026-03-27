@@ -73,11 +73,8 @@ class DOCXIngestor(BaseIngestor):
                     'num_tables': len(doc.tables),
                 }
 
-                doc_obj = Document(
-                    content=full_text,
-                    metadata=metadata,
-                    source=source,
-                )
+                metadata['source'] = source
+                doc_obj = Document(text=full_text, metadata=metadata)
                 documents.append(doc_obj)
 
                 logger.info(f"Successfully extracted DOCX: {source}")

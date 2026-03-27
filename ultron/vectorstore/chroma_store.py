@@ -14,10 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 class ChromaVectorStore(VectorStore):
-    """Vector store backed by Chromadb with persistent storage.
+    """Vector store backed by ChromaDB with persistent storage.
 
-    Uses LocalEmbedder for generating embeddings and chromadb for storage
-    and similarity search.
+    Uses LocalEmbedder for generating embeddings and ChromaDB for storage
+    and similarity search. Compatible with ChromaDB >= 0.4.x (new client API).
     """
 
     def __init__(
@@ -33,17 +33,13 @@ class ChromaVectorStore(VectorStore):
 
         Raises:
             ImportError: If chromadb is not installed.
+            Exception: If ChromaDB client cannot be created.
         """
         try:
             import chromadb
-            from chromadb.config import Settings
-
             self.chromadb = chromadb
-            self.Settings = Settings
         except ImportError:
-            logger.error(
-                "chromadb not installed. Install it with: pip install chromadb"
-            )
+            logger.error("chromadb not installed. Run: pip install chromadb")
             raise
 
         self.persist_dir = persist_dir
@@ -51,132 +47,147 @@ class ChromaVectorStore(VectorStore):
 
         logger.info(f"Initializing ChromaVectorStore with persist_dir: {persist_dir}")
 
-        try:
-            settings = self.Settings(
-                chroma_db_impl="duckdb+parquet",
-                persist_directory=persist_dir,
-                anonymized_telemetry=False,
-            )
-            self.client = self.chromadb.Client(settings)
-            logger.info("ChromaVectorStore initialized successfully")
-        except Exception as e:
-            logger.error(f"Failed to initialize ChromaVectorStore: {e}")
-            raise
+        # Use the new PersistentClient API (ChromaDB >= 0.4.x)
+        self.client = chromadb.PersistentClient(path=persist_dir)
+        logger.info("ChromaVectorStore initialized successfully")
+
+    # ── Write ──────────────────────────────────────────────────────────────
 
     def add_documents(
         self, documents: list[Document], collection: str = "default"
     ) -> None:
-        """Add documents to the vector store.
+        """Embed and store a batch of Document objects.
 
         Args:
             documents: List of Document objects to add.
-            collection: Name of the collection to add documents to.
-
-        Raises:
-            Exception: If documents cannot be added.
+            collection: Collection name.
         """
         if not documents:
             logger.warning("Empty document list provided to add_documents()")
             return
 
-        logger.info(
-            f"Adding {len(documents)} documents to collection '{collection}'"
+        logger.info(f"Adding {len(documents)} documents to collection '{collection}'")
+
+        chroma_col = self.client.get_or_create_collection(
+            name=collection,
+            metadata={"hnsw:space": "cosine"},
         )
 
-        try:
-            # Get or create collection
-            chroma_collection = self.client.get_or_create_collection(
-                name=collection,
-                metadata={"hnsw:space": "cosine"},
-            )
+        texts = [doc.text for doc in documents]
+        metadatas = []
+        for doc in documents:
+            # ChromaDB requires all metadata values to be str/int/float/bool
+            clean = {}
+            for k, v in doc.metadata.items():
+                if isinstance(v, (str, int, float, bool)):
+                    clean[k] = v
+                else:
+                    clean[k] = str(v)
+            metadatas.append(clean)
 
-            # Prepare texts and metadata
-            texts = [doc.text for doc in documents]
-            metadatas = [doc.metadata for doc in documents]
-            ids = [
-                f"{doc.metadata.get('source', 'unknown')}_{uuid.uuid4().hex[:8]}"
-                for doc in documents
-            ]
+        ids = [
+            f"{doc.metadata.get('source', 'unknown')}_{uuid.uuid4().hex[:8]}"
+            for doc in documents
+        ]
 
-            # Embed texts
-            logger.debug(f"Embedding {len(texts)} texts")
-            embeddings = self.embedder.embed(texts)
+        embeddings = self.embedder.embed(texts)
 
-            # Add to collection
-            chroma_collection.add(
-                ids=ids,
-                embeddings=embeddings,
-                metadatas=metadatas,
-                documents=texts,
-            )
+        chroma_col.add(
+            ids=ids,
+            embeddings=embeddings,
+            metadatas=metadatas,
+            documents=texts,
+        )
 
-            logger.info(
-                f"Successfully added {len(documents)} documents to '{collection}'"
-            )
+        logger.info(f"Successfully added {len(documents)} documents to '{collection}'")
 
-        except Exception as e:
-            logger.error(f"Failed to add documents to collection '{collection}': {e}")
-            raise
+    def add_document(
+        self,
+        text: str,
+        metadata: dict,
+        embedding: list[float],
+        collection: str = "default",
+    ) -> None:
+        """Store a single pre-embedded chunk.
+
+        This is the method called by IngestPipeline when it embeds chunks
+        itself before storing. Wraps add_documents() for convenience.
+
+        Args:
+            text: Chunk text content.
+            metadata: Chunk metadata dict.
+            embedding: Pre-computed embedding vector.
+            collection: Collection name.
+        """
+        chroma_col = self.client.get_or_create_collection(
+            name=collection,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+        doc_id = f"{metadata.get('source', 'unknown')}_{uuid.uuid4().hex[:8]}"
+
+        # Sanitise metadata — ChromaDB only accepts str/int/float/bool values
+        clean_meta = {}
+        for k, v in metadata.items():
+            if isinstance(v, (str, int, float, bool)):
+                clean_meta[k] = v
+            else:
+                clean_meta[k] = str(v)
+
+        chroma_col.add(
+            ids=[doc_id],
+            embeddings=[embedding],
+            metadatas=[clean_meta],
+            documents=[text],
+        )
+
+    # ── Read ───────────────────────────────────────────────────────────────
 
     def query(
         self, query_text: str, collection: str = "default", top_k: int = 5
     ) -> list[SearchResult]:
-        """Query the vector store for similar documents.
+        """Semantic search — return top_k most relevant chunks.
 
         Args:
-            query_text: Text to search for.
-            collection: Name of the collection to search in.
-            top_k: Number of top results to return.
+            query_text: Natural language query.
+            collection: Collection to search.
+            top_k: Number of results to return.
 
         Returns:
-            List of SearchResult objects sorted by relevance.
-
-        Raises:
-            Exception: If query fails or collection doesn't exist.
+            List of SearchResult objects sorted by relevance score (high = relevant).
         """
         logger.debug(f"Querying collection '{collection}' with top_k={top_k}")
 
         try:
-            # Check if collection exists
-            collections = self.client.list_collections()
-            collection_names = [c.name for c in collections]
-
-            if collection not in collection_names:
+            collections = [c.name for c in self.client.list_collections()]
+            if collection not in collections:
                 logger.warning(f"Collection '{collection}' does not exist")
                 return []
 
-            chroma_collection = self.client.get_collection(name=collection)
+            chroma_col = self.client.get_collection(name=collection)
 
-            # Embed query
-            logger.debug("Embedding query text")
             query_embedding = self.embedder.embed([query_text])[0]
 
-            # Query
-            results = chroma_collection.query(
+            results = chroma_col.query(
                 query_embeddings=[query_embedding],
-                n_results=top_k,
-                include=["embeddings", "documents", "metadatas", "distances"],
+                n_results=min(top_k, chroma_col.count()),
+                include=["documents", "metadatas", "distances"],
             )
 
-            # Convert to SearchResult objects
             search_results = []
-            if results and results["documents"] and len(results["documents"]) > 0:
+            if results and results.get("documents") and results["documents"]:
                 for i, doc_text in enumerate(results["documents"][0]):
-                    metadata = results["metadatas"][0][i] if results["metadatas"] else {}
-                    # Chroma returns distances, convert to similarity score (0-1)
-                    distance = results["distances"][0][i] if results["distances"] else 0
-                    score = 1 - (distance / 2)  # Convert cosine distance to similarity
-                    score = max(0, min(1, score))  # Clamp to [0, 1]
+                    metadata = results["metadatas"][0][i] if results.get("metadatas") else {}
+                    distance = results["distances"][0][i] if results.get("distances") else 0.0
+                    # ChromaDB cosine distance is in [0, 2]; convert to similarity [0, 1]
+                    score = max(0.0, min(1.0, 1.0 - distance / 2.0))
 
-                    result = SearchResult(
+                    search_results.append(SearchResult(
                         text=doc_text,
                         metadata=metadata,
                         score=score,
-                        document_id=results["ids"][0][i]
-                        if results.get("ids") and results["ids"][0]
-                        else None,
-                    )
-                    search_results.append(result)
+                        document_id=results["ids"][0][i] if results.get("ids") else None,
+                    ))
 
             logger.debug(f"Query returned {len(search_results)} results")
             return search_results
@@ -185,17 +196,11 @@ class ChromaVectorStore(VectorStore):
             logger.error(f"Failed to query collection '{collection}': {e}")
             raise
 
+    # ── Delete ─────────────────────────────────────────────────────────────
+
     def delete_collection(self, collection: str) -> None:
-        """Delete an entire collection from the vector store.
-
-        Args:
-            collection: Name of the collection to delete.
-
-        Raises:
-            Exception: If collection cannot be deleted.
-        """
+        """Delete an entire collection."""
         logger.info(f"Deleting collection '{collection}'")
-
         try:
             self.client.delete_collection(name=collection)
             logger.info(f"Successfully deleted collection '{collection}'")
@@ -203,17 +208,47 @@ class ChromaVectorStore(VectorStore):
             logger.error(f"Failed to delete collection '{collection}': {e}")
             raise
 
-    def list_collections(self) -> list[str]:
-        """List all available collections.
+    def delete_by_source(self, source: str, collection: str = "default") -> int:
+        """Delete all chunks whose metadata['source'] matches the given value.
+
+        Used by reingest() to clear old data before re-processing a source.
+
+        Args:
+            source: The source identifier to match.
+            collection: Collection to delete from.
 
         Returns:
-            List of collection names.
+            Number of chunks deleted.
         """
         try:
-            collections = self.client.list_collections()
-            collection_names = [c.name for c in collections]
-            logger.debug(f"Found {len(collection_names)} collections")
-            return collection_names
+            collections = [c.name for c in self.client.list_collections()]
+            if collection not in collections:
+                return 0
+
+            chroma_col = self.client.get_collection(name=collection)
+
+            # Fetch all IDs where source matches
+            results = chroma_col.get(
+                where={"source": source},
+                include=[],  # only need IDs
+            )
+
+            ids_to_delete = results.get("ids", [])
+            if ids_to_delete:
+                chroma_col.delete(ids=ids_to_delete)
+                logger.info(f"Deleted {len(ids_to_delete)} chunks for source '{source}'")
+            return len(ids_to_delete)
+
+        except Exception as e:
+            logger.warning(f"delete_by_source failed for '{source}': {e}")
+            return 0
+
+    # ── Metadata ───────────────────────────────────────────────────────────
+
+    def list_collections(self) -> list[str]:
+        """List all collection names."""
+        try:
+            return [c.name for c in self.client.list_collections()]
         except Exception as e:
             logger.error(f"Failed to list collections: {e}")
             return []
@@ -221,42 +256,19 @@ class ChromaVectorStore(VectorStore):
     def collection_stats(self, collection: str) -> dict:
         """Get statistics about a collection.
 
-        Args:
-            collection: Name of the collection.
-
-        Returns:
-            Dictionary with collection statistics.
+        Returns a dict with at minimum:
+            count (int): number of stored chunks
+            exists (bool): whether the collection exists
         """
-        logger.debug(f"Fetching stats for collection '{collection}'")
-
         try:
-            collections = self.client.list_collections()
-            collection_names = [c.name for c in collections]
+            collections = [c.name for c in self.client.list_collections()]
+            if collection not in collections:
+                return {"exists": False, "count": 0}
 
-            if collection not in collection_names:
-                logger.warning(f"Collection '{collection}' does not exist")
-                return {
-                    "exists": False,
-                    "doc_count": 0,
-                    "error": "Collection not found",
-                }
-
-            chroma_collection = self.client.get_collection(name=collection)
-            doc_count = chroma_collection.count()
-
-            stats = {
-                "exists": True,
-                "doc_count": doc_count,
-                "collection_name": collection,
-            }
-
-            logger.debug(f"Collection stats: {stats}")
-            return stats
+            chroma_col = self.client.get_collection(name=collection)
+            n = chroma_col.count()
+            return {"exists": True, "count": n, "collection": collection}
 
         except Exception as e:
             logger.error(f"Failed to get stats for collection '{collection}': {e}")
-            return {
-                "exists": False,
-                "doc_count": 0,
-                "error": str(e),
-            }
+            return {"exists": False, "count": 0, "error": str(e)}

@@ -37,11 +37,8 @@ class WebIngestor(BaseIngestor):
             text, metadata = self._extract_with_trafilatura(source)
 
             if text and text.strip():
-                doc_obj = Document(
-                    content=text,
-                    metadata=metadata,
-                    source=source,
-                )
+                metadata["source"] = source
+                doc_obj = Document(text=text, metadata=metadata)
                 documents.append(doc_obj)
                 logger.info(f"Successfully extracted web content from {source}")
                 return documents
@@ -51,11 +48,8 @@ class WebIngestor(BaseIngestor):
             text, metadata = self._extract_with_playwright(source)
 
             if text and text.strip():
-                doc_obj = Document(
-                    content=text,
-                    metadata=metadata,
-                    source=source,
-                )
+                metadata["source"] = source
+                doc_obj = Document(text=text, metadata=metadata)
                 documents.append(doc_obj)
                 logger.info(f"Successfully extracted web content (playwright) from {source}")
 
@@ -92,11 +86,16 @@ class WebIngestor(BaseIngestor):
                 'fetch_timestamp': datetime.utcnow().isoformat(),
             }
 
-            # Try to get title
+            # Try to get title and other metadata
             try:
-                title = trafilatura.extract_metadata(html).get('title')
-                if title:
-                    metadata['title'] = title
+                meta_obj = trafilatura.extract_metadata(html)
+                if meta_obj:
+                    if getattr(meta_obj, 'title', None):
+                        metadata['title'] = meta_obj.title
+                    if getattr(meta_obj, 'author', None):
+                        metadata['author'] = meta_obj.author
+                    if getattr(meta_obj, 'description', None):
+                        metadata['description'] = meta_obj.description
             except Exception:
                 pass
 

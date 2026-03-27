@@ -62,7 +62,11 @@ class OllamaLLM(LLMProvider):
             if system:
                 payload["system"] = system
 
-            with httpx.Client(timeout=60.0) as client:
+            # Ollama can be slow on first call (model loading into memory)
+            # and for long context prompts (RAG with many chunks).
+            # Use generous timeouts: 120s connect, 300s read.
+            timeout = httpx.Timeout(connect=120.0, read=300.0, write=30.0, pool=30.0)
+            with httpx.Client(timeout=timeout) as client:
                 response = client.post(url, json=payload)
                 response.raise_for_status()
 

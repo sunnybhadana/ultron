@@ -25,21 +25,45 @@ class IngestPipeline:
     6. Return ingestion stats
     """
 
-    def __init__(self, chunker: BaseChunker, vector_store=None):
+    def __init__(self, chunker: Optional[BaseChunker] = None, vector_store=None):
         """Initialize the ingest pipeline.
 
         Args:
-            chunker: Document chunker instance.
-            vector_store: Vector store instance. Will be auto-initialized if None.
+            chunker: Document chunker instance. Auto-initialized if None.
+            vector_store: Vector store instance. Auto-initialized if None.
         """
         self.chunker = chunker
         self.vector_store = vector_store
         self.embedder = LocalEmbedder()
 
+        if self.chunker is None:
+            self._init_chunker()
+
         if self.vector_store is None:
             self._init_vector_store()
 
         logger.info("IngestPipeline initialized")
+
+    def _init_chunker(self):
+        """Initialize the default chunker based on config."""
+        try:
+            from ultron.chunking.recursive_chunker import RecursiveChunker
+            self.chunker = RecursiveChunker(
+                chunk_size=UltronConfig.CHUNK_SIZE,
+                chunk_overlap=UltronConfig.CHUNK_OVERLAP,
+            )
+            logger.info("Initialized RecursiveChunker")
+        except Exception as e:
+            logger.warning(f"Failed to initialize chunker: {e}")
+            # Minimal fallback chunker
+            from ultron.chunking.base import BaseChunker
+            from ultron.models import Document
+
+            class _PassthroughChunker(BaseChunker):
+                def chunk(self, documents):
+                    return documents
+
+            self.chunker = _PassthroughChunker()
 
     def _init_vector_store(self):
         """Initialize vector store based on config."""

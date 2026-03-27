@@ -90,3 +90,104 @@ class ClaudeLLM(LLMProvider):
             error_msg = f"Unexpected error during Claude generation: {e}"
             logger.error(error_msg)
             raise RuntimeError(error_msg) from e
+
+    def call_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        system: Optional[str] = None,
+        max_tokens: int = 4096,
+    ):
+        """Call Claude with tool definitions and return the raw message response.
+
+        Used by the Orchestrator's ReAct loop. Returns the full Anthropic
+        Message object so the caller can inspect tool_use blocks and
+        manage the conversation history itself.
+
+        Args:
+            messages: Full conversation history in Anthropic format.
+            tools: List of tool definitions (Anthropic tool schema format).
+            system: System prompt.
+            max_tokens: Max tokens for this call.
+
+        Returns:
+            anthropic.types.Message — caller inspects .content for tool_use blocks.
+        """
+        try:
+            return self.client.messages.create(
+                model=self.model,
+                max_tokens=max_tokens,
+                system=system or "You are a helpful assistant.",
+                tools=tools,
+                messages=messages,
+            )
+        except APIConnectionError as e:
+            raise RuntimeError(f"Anthropic API connection failed: {e}") from e
+        except RateLimitError as e:
+            raise RuntimeError(f"Anthropic API rate limit: {e}") from e
+        except APIStatusError as e:
+            raise RuntimeError(f"Anthropic API error ({e.status_code}): {e.message}") from e
+        except Exception as e:
+            raise RuntimeError(f"Tool-use call failed: {e}") from e
+
+    def generate_with_image(
+        self,
+        prompt: str,
+        image_b64: str,
+        image_media_type: str = "image/png",
+        system: Optional[str] = None,
+    ) -> str:
+        """Generate text from a prompt + screenshot (vision capability).
+
+        Used by the DiscoveryLoop to analyze screen state and decide
+        the next action. Only called at checkpoint moments, not every step.
+
+        Args:
+            prompt: The text prompt.
+            image_b64: Base64-encoded image data.
+            image_media_type: MIME type of the image.
+            system: Optional system prompt.
+
+        Returns:
+            Generated text response.
+
+        Raises:
+            RuntimeError: If the API call fails.
+        """
+        try:
+            logger.debug(f"Vision call to Claude (model={self.model})")
+
+            message = self.client.messages.create(
+                model=self.model,
+                max_tokens=256,  # Keep vision responses short — single action only
+                system=system or "You control a computer. Reply with exactly one action line.",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": image_media_type,
+                                    "data": image_b64,
+                                },
+                            },
+                            {"type": "text", "text": prompt},
+                        ],
+                    }
+                ],
+            )
+
+            response_text = message.content[0].text
+            logger.debug(f"Vision response: {response_text[:100]}")
+            return response_text
+
+        except APIConnectionError as e:
+            raise RuntimeError(f"Vision API connection failed: {e}") from e
+        except RateLimitError as e:
+            raise RuntimeError(f"Vision API rate limit: {e}") from e
+        except APIStatusError as e:
+            raise RuntimeError(f"Vision API error ({e.status_code}): {e.message}") from e
+        except Exception as e:
+            raise RuntimeError(f"Vision generation error: {e}") from e

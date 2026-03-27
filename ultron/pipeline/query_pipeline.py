@@ -118,6 +118,28 @@ class QueryPipeline:
                     "status": "success",
                 }
 
+            # Step 2b: Strict mode — filter out low-relevance chunks
+            if UltronConfig.STRICT_RAG_MODE:
+                threshold = UltronConfig.STRICT_SIMILARITY_THRESHOLD
+                filtered = [r for r in search_results if r.score >= threshold]
+                logger.info(
+                    f"Strict mode: {len(filtered)}/{len(search_results)} chunks "
+                    f"passed threshold {threshold:.2f} "
+                    f"(best score: {search_results[0].score:.3f})"
+                )
+                if not filtered:
+                    best = search_results[0].score
+                    return {
+                        "question": question,
+                        "answer": "I don't have information about this in my knowledge base.",
+                        "sources": [],
+                        "num_sources": 0,
+                        "status": "success",
+                        "strict_rejected": True,
+                        "best_score": best,
+                    }
+                search_results = filtered
+
             # Step 3: Build context from search results
             context_parts = []
             for i, result in enumerate(search_results, 1):
@@ -129,8 +151,13 @@ class QueryPipeline:
             context = "\n\n".join(context_parts)
             logger.debug(f"Built context from {len(search_results)} sources")
 
-            # Step 4: Build prompt
-            system_prompt = UltronConfig.SYSTEM_PROMPT.format(
+            # Step 4: Build prompt — use strict variant when strict mode is on
+            prompt_template = (
+                UltronConfig.STRICT_SYSTEM_PROMPT
+                if UltronConfig.STRICT_RAG_MODE
+                else UltronConfig.SYSTEM_PROMPT
+            )
+            system_prompt = prompt_template.format(
                 context=context,
                 question=question,
             )

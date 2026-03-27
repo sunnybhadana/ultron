@@ -49,6 +49,36 @@ class UltronConfig:
     TOOLS_DEFAULT_DELAY: float = float(os.getenv("TOOLS_DEFAULT_DELAY", "0.1"))
     TOOLS_FAILSAFE: bool = os.getenv("TOOLS_FAILSAFE", "true").lower() == "true"
 
+    # ── Memory & Learning ──────────────────────────────────────────
+    MEMORY_COLLECTION: str = "ultron_memory"
+    FEEDBACK_COLLECTION: str = "ultron_feedback"
+    PATTERNS_COLLECTION: str = "ultron_patterns"
+    MEMORY_TOP_K: int = int(os.getenv("MEMORY_TOP_K", "3"))
+    PATTERN_CONFIDENCE_THRESHOLD: float = float(os.getenv("PATTERN_CONFIDENCE_THRESHOLD", "0.3"))
+    PATTERN_REINFORCE_AMOUNT: float = 0.1
+    PATTERN_DECAY_AMOUNT: float = 0.05
+    MEMORY_ENABLED: bool = os.getenv("MEMORY_ENABLED", "true").lower() == "true"
+
+    # ── Agent Pipeline ─────────────────────────────────────────────
+    AGENT_ENABLED: bool = os.getenv("AGENT_ENABLED", "true").lower() == "true"
+    AGENT_MAX_RETRIES: int = int(os.getenv("AGENT_MAX_RETRIES", "2"))
+    AGENT_VERIFY_OUTPUT: bool = os.getenv("AGENT_VERIFY_OUTPUT", "true").lower() == "true"
+
+    # ── Code-Aware Chunking ────────────────────────────────────────
+    CODE_CHUNK_SIZE: int = int(os.getenv("CODE_CHUNK_SIZE", "800"))
+    CODE_CHUNK_OVERLAP: int = int(os.getenv("CODE_CHUNK_OVERLAP", "100"))
+
+    # ── Strict RAG Mode ────────────────────────────────────────────
+    # When True: answers are strictly limited to ingested documents.
+    # Queries whose best-matching chunk scores below the threshold
+    # will be refused rather than answered from LLM training data.
+    STRICT_RAG_MODE: bool = os.getenv("STRICT_RAG_MODE", "false").lower() == "true"
+    # Cosine similarity threshold [0.0–1.0]. Chunks below this score
+    # are considered not relevant enough. Tune up for tighter grounding.
+    STRICT_SIMILARITY_THRESHOLD: float = float(
+        os.getenv("STRICT_SIMILARITY_THRESHOLD", "0.35")
+    )
+
     # ── RAG Prompt ─────────────────────────────────────────────────
     SYSTEM_PROMPT: str = """You are Ultron, an advanced AI knowledge assistant.
 Answer the user's question based ONLY on the provided context.
@@ -56,6 +86,61 @@ If the context doesn't contain enough information, say so clearly.
 Always cite your sources — mention document name and page/section.
 
 Context:
+{context}
+
+---
+User Question: {question}"""
+
+    # Strict variant — used when STRICT_RAG_MODE=true
+    STRICT_SYSTEM_PROMPT: str = """You are Ultron, an advanced AI knowledge assistant.
+You MUST answer ONLY from the context provided below.
+Do NOT use any knowledge from your training data.
+If the answer cannot be found in the provided context, respond with exactly:
+"I don't have information about this in my knowledge base."
+Always cite your sources — mention document name and page/section.
+
+Context:
+{context}
+
+---
+User Question: {question}"""
+
+    # ── Agent System Prompt ───────────────────────────────────────
+    AGENT_SYSTEM_PROMPT: str = """You are Ultron, an advanced AI knowledge assistant that learns and improves over time.
+
+You have access to:
+1. KNOWLEDGE BASE — Documents and code the user has ingested
+2. MEMORY — Past interactions, corrections, and learned patterns
+3. DOMAIN EXPERTISE — Patterns you've learned from repeated work in specific domains
+
+INSTRUCTIONS:
+- Answer based on the provided context (knowledge + memory)
+- If you have learned patterns for this domain, apply them
+- If past corrections are relevant, avoid repeating the same mistakes
+- Always cite your sources — document name and page/section
+- If you're generating code, follow the patterns and conventions from ingested codebases
+- If context is insufficient, say so clearly
+
+{memory_context}
+
+Knowledge Context:
+{context}
+
+---
+User Question: {question}"""
+
+    # Strict agent variant — used when STRICT_RAG_MODE=true
+    STRICT_AGENT_SYSTEM_PROMPT: str = """You are Ultron, an advanced AI knowledge assistant that learns and improves over time.
+
+You MUST answer ONLY from the knowledge base and memory context provided below.
+Do NOT use any knowledge from your training data.
+If the answer cannot be found in the provided context, respond with exactly:
+"I don't have information about this in my knowledge base."
+Always cite your sources — document name and page/section.
+
+{memory_context}
+
+Knowledge Context:
 {context}
 
 ---

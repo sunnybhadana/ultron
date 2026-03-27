@@ -78,11 +78,8 @@ class TextIngestor(BaseIngestor):
                     'encoding': encoding,
                 }
 
-                doc_obj = Document(
-                    content=content,
-                    metadata=metadata,
-                    source=source,
-                )
+                metadata['source'] = source
+                doc_obj = Document(text=content, metadata=metadata)
                 documents.append(doc_obj)
                 logger.info(f"Successfully extracted text from {source}")
 
@@ -107,11 +104,8 @@ class TextIngestor(BaseIngestor):
                 'file_path': str(source),
             }
 
-            doc_obj = Document(
-                content=pretty_json,
-                metadata=metadata,
-                source=source,
-            )
+            metadata['source'] = source
+            doc_obj = Document(text=pretty_json, metadata=metadata)
             documents.append(doc_obj)
             logger.info(f"Successfully extracted JSON from {source}")
 
@@ -146,11 +140,8 @@ class TextIngestor(BaseIngestor):
                 'file_path': str(source),
             }
 
-            doc_obj = Document(
-                content=yaml_str,
-                metadata=metadata,
-                source=source,
-            )
+            metadata['source'] = source
+            doc_obj = Document(text=yaml_str, metadata=metadata)
             documents.append(doc_obj)
             logger.info(f"Successfully extracted YAML from {source}")
 
@@ -192,11 +183,8 @@ class TextIngestor(BaseIngestor):
                             'columns': list(reader.fieldnames),
                         }
 
-                        doc_obj = Document(
-                            content=full_text,
-                            metadata=metadata,
-                            source=source,
-                        )
+                        metadata['source'] = source
+                        doc_obj = Document(text=full_text, metadata=metadata)
                         documents.append(doc_obj)
                         logger.info(f"Successfully extracted CSV from {source}")
 
@@ -223,11 +211,8 @@ class TextIngestor(BaseIngestor):
                 'has_stripped_syntax': True,
             }
 
-            doc_obj = Document(
-                content=stripped_content,
-                metadata=metadata,
-                source=source,
-            )
+            metadata['source'] = source
+            doc_obj = Document(text=stripped_content, metadata=metadata)
             documents.append(doc_obj)
             logger.info(f"Successfully extracted Markdown from {source}")
 

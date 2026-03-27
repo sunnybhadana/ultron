@@ -59,11 +59,8 @@ class ImageIngestor(BaseIngestor):
                     'ocr_method': 'tesseract',
                 }
 
-                doc_obj = Document(
-                    content=text,
-                    metadata=metadata,
-                    source=source,
-                )
+                metadata['source'] = source
+                doc_obj = Document(text=text, metadata=metadata)
                 documents.append(doc_obj)
                 logger.info(f"Successfully extracted text from image: {source} (confidence: {confidence:.2f})")
 
