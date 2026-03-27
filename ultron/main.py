@@ -305,6 +305,15 @@ def run(
             ))
         console.print(f"[dim]Completed in {result.iterations} step(s).[/dim]")
 
+        # ── Persist last run for supervised feedback ───────────────
+        # This lets `ultron feedback teach` know which goal to annotate.
+        _store_last_run(goal, result.summary, result.success)
+        if result.success:
+            console.print(
+                "[dim]Tip: run [bold]ultron feedback teach[/bold] to "
+                "correct any mistakes and help Ultron learn.[/dim]"
+            )
+
     except KeyboardInterrupt:
         console.print("\n[yellow]Aborted.[/yellow]")
         raise typer.Exit(0)
@@ -830,6 +839,31 @@ def _store_last_interaction(query: str, response: str, domain: Optional[str] = N
     ifile.write_text(_json.dumps(data))
 
 
+def _last_run_file() -> Path:
+    """Path to the persisted last orchestrator-run JSON file."""
+    from ultron.config import DATA_DIR
+    return Path(DATA_DIR) / "last_run.json"
+
+
+def _store_last_run(goal: str, summary: str, success: bool):
+    """Persist the last orchestrator run so feedback can reference it."""
+    data = {"goal": goal, "summary": summary, "success": success}
+    p = _last_run_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(_json.dumps(data))
+
+
+def _load_last_run() -> Optional[dict]:
+    """Load the last orchestrator run, or None if absent."""
+    p = _last_run_file()
+    if p.exists():
+        try:
+            return _json.loads(p.read_text())
+        except Exception:
+            return None
+    return None
+
+
 def _load_last_interaction() -> Optional[dict]:
     """Load the persisted last interaction, or None if absent."""
     ifile = _interaction_file()
@@ -934,6 +968,97 @@ def feedback_correct(
     )
     fid = feedback_mgr.submit_correction(correction)
     console.print(f"[green]✓ Correction recorded ({fid}). Ultron will learn from this![/green]")
+
+
+@feedback_app.command("teach")
+def feedback_teach(
+    what_went_wrong: Optional[str] = typer.Option(
+        None, "--wrong", "-w",
+        help="What Ultron did wrong (e.g. 'kept clicking PHP top nav instead of sidebar')",
+    ),
+    what_to_do: Optional[str] = typer.Option(
+        None, "--do", "-d",
+        help="What Ultron should do instead (e.g. 'click PHP Intro in left sidebar')",
+    ),
+    goal_override: Optional[str] = typer.Option(
+        None, "--goal", "-g",
+        help="Override the goal (default: uses last ultron run goal)",
+    ),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """Teach Ultron from a completed automation run — most valuable feedback type.
+
+    Reads the last 'ultron run' goal automatically.  Tell it what went wrong
+    and what the correct approach is, and Ultron stores this as a high-priority
+    experience that overrides any auto-learned patterns.
+
+    Examples:\n
+      ultron feedback teach --wrong "kept clicking PHP top nav" --do "click PHP Intro in sidebar"\n
+      ultron feedback teach --do "navigate directly to /php/php_intro.asp"\n
+      ultron feedback teach  # interactive mode — prompts for both values
+    """
+    setup_logging(verbose)
+
+    # ── Load or prompt for goal ────────────────────────────────────
+    if goal_override:
+        goal = goal_override
+    else:
+        last = _load_last_run()
+        if not last:
+            console.print(
+                "[yellow]No recent automation run found.[/yellow]\n"
+                "[dim]Run 'ultron run \"...\"' first, or pass --goal to specify one.[/dim]"
+            )
+            raise typer.Exit(1)
+        goal = last["goal"]
+        console.print(f"[dim]Annotating last run:[/dim] [bold]{goal}[/bold]")
+
+    # ── Interactive prompts if flags not provided ──────────────────
+    if what_went_wrong is None:
+        what_went_wrong = typer.prompt(
+            "What went wrong? (describe the mistake, or press Enter to skip)",
+            default="",
+        )
+    if what_to_do is None:
+        what_to_do = typer.prompt(
+            "What should Ultron do instead? (the correct approach)",
+        )
+
+    if not what_to_do.strip():
+        console.print("[red]Error:[/red] --do (correct approach) is required.")
+        raise typer.Exit(1)
+
+    # ── Save to ExperienceStore ────────────────────────────────────
+    try:
+        from ultron.config import UltronConfig
+        from ultron.embeddings import LocalEmbedder
+        from ultron.vectorstore.chroma_store import ChromaVectorStore
+        from ultron.memory.experience_store import ExperienceStore
+
+        store = ChromaVectorStore(
+            embedder=LocalEmbedder(),
+            persist_dir=UltronConfig.CHROMA_PERSIST_DIR,
+        )
+        exp_store = ExperienceStore(store)
+        exp_id = exp_store.save_user_feedback(
+            goal=goal,
+            feedback=what_went_wrong.strip() if what_went_wrong else "no details given",
+            correction=what_to_do.strip(),
+        )
+        console.print(
+            f"\n[green]✓ Teaching saved[/green] ({exp_id})\n"
+            f"[dim]Ultron will use this on the next similar run.[/dim]"
+        )
+        if what_went_wrong:
+            console.print(f"  [red]✗ Mistake:[/red] {what_went_wrong}")
+        console.print(f"  [green]✓ Correct:[/green] {what_to_do}")
+
+    except Exception as e:
+        console.print(f"[red]Error saving feedback:[/red] {e}")
+        if verbose:
+            import traceback
+            traceback.print_exc()
+        raise typer.Exit(1)
 
 
 # ═══════════════════════════════════════════════════════════════════

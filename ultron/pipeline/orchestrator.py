@@ -10,6 +10,7 @@ Available tool categories:
   Desktop  : screenshot, zoom_region, mouse_move, mouse_click,
              mouse_double_click, keyboard_type, keyboard_hotkey,
              keyboard_press, wait
+  Native   : ax_list_elements, ax_find, ax_click  (macOS Accessibility API — exact)
   Browser  : browser_navigate, browser_fetch_links, browser_js, browser_get_elements
   Knowledge: rag_query, ingest_source
   File     : read_file, write_file
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 
 # ── Safety limits ──────────────────────────────────────────────────
 MAX_ITERATIONS = int(__import__("os").getenv("ORCHESTRATOR_MAX_STEPS", "30"))
+
+# Minimum seconds to wait between successive API calls in the ReAct loop.
+# Prevents rapid-fire 429 rate-limit errors on busy accounts.
+# Override: ULTRON_LOOP_DELAY=0 to disable (e.g. in tests).
+LOOP_DELAY = float(__import__("os").getenv("ULTRON_LOOP_DELAY", "2.5"))
 
 # ── Tool definitions (Anthropic tool_use schema) ───────────────────
 TOOLS = [
@@ -63,6 +69,48 @@ TOOLS = [
             },
             "required": ["x", "y", "width", "height"],
         },
+    },
+    {
+        "name": "app_control",
+        "description": (
+            "Open, close, focus, or check if any application is running — "
+            "works on macOS, Windows, and Linux WITHOUT needing screen permissions. "
+            "ALWAYS prefer this over keyboard shortcuts or mouse clicks for app lifecycle. "
+            "Actions:\n"
+            "  open  — launch the app if not already running\n"
+            "  close — quit the app gracefully\n"
+            "  focus — bring the app to the foreground\n"
+            "  check — return whether the app is currently running\n"
+            "Examples: app_control(app='Google Chrome', action='open')\n"
+            "          app_control(app='Spotify', action='close')\n"
+            "          app_control(app='VS Code', action='focus')\n"
+            "If this tool fails, fall back to screenshot + keyboard/mouse approach."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "description": "Application name, e.g. 'Google Chrome', 'Spotify', 'VS Code', 'Finder', 'Slack'",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["open", "close", "focus", "check"],
+                    "description": "What to do: open, close, focus (bring to front), or check (is it running?)",
+                },
+            },
+            "required": ["app", "action"],
+        },
+    },
+    {
+        "name": "get_current_url",
+        "description": (
+            "Return the URL currently loaded in the frontmost browser tab. "
+            "Use this after navigating to confirm the exact page URL — "
+            "especially useful after clicking a link, so you can learn the direct URL "
+            "for future runs (avoids multi-step navigation next time)."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "required": []},
     },
     {
         "name": "browser_navigate",
@@ -172,6 +220,104 @@ TOOLS = [
                 },
             },
             "required": ["url"],
+        },
+    },
+    {
+        "name": "ax_list_elements",
+        "description": (
+            "List all interactive UI elements in the frontmost app using the macOS "
+            "Accessibility API — returns exact roles, labels, and positions. "
+            "Call this FIRST to discover what's on screen before ax_click. "
+            "Much faster than a screenshot + visual analysis for native apps."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "description": "App name or bundle ID (e.g. 'Google Chrome', 'com.apple.finder'). Omit for frontmost app.",
+                },
+                "filter": {
+                    "type": "string",
+                    "description": "Optional text to filter results by label or role (case-insensitive)",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "ax_find",
+        "description": (
+            "Find a specific UI element by natural language description using the macOS "
+            "Accessibility API. Returns the element's EXACT screen position and bounding box "
+            "— no coordinate estimation, no screenshot needed. "
+            "Use this to get precise coordinates before mouse_click, or to verify an element exists. "
+            "Example queries: 'PHP Introduction link', 'search box', 'submit button', 'address bar'"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Natural language description of the element to find",
+                },
+                "app": {
+                    "type": "string",
+                    "description": "App name or bundle ID. Omit for frontmost app.",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "ax_click",
+        "description": (
+            "Find a UI element by natural language description and click it — "
+            "using the macOS Accessibility API for EXACT positioning. "
+            "This is the most accurate way to click any element in a native app. "
+            "No screenshot, no coordinate guessing — the OS tells us exactly where the element is. "
+            "Automatically logs training data for future model improvement. "
+            "Use this for: any button, link, menu item, text field, checkbox in native apps or browser chrome. "
+            "Example: ax_click('PHP Introduction link'), ax_click('address bar'), ax_click('New Tab button')"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Natural language description of the element to click",
+                },
+                "app": {
+                    "type": "string",
+                    "description": "App name or bundle ID. Omit for frontmost app.",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "vision_find",
+        "description": (
+            "Use OmniParser (AI vision model) to find a UI element on screen by description "
+            "and return its exact coordinates — or click it directly. "
+            "Works on ANY app and ANY OS — purely screenshot-based, no Accessibility API needed. "
+            "Use this when ax_click fails, when targeting web page content, or on non-macOS systems. "
+            "OmniParser detects every visible button/link/input from the screenshot pixels. "
+            "Examples: vision_find('PHP Introduction link'), vision_find('Next button', click=true)"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Natural language description of the element to find",
+                },
+                "click": {
+                    "type": "boolean",
+                    "description": "If true, click the element after finding it. Default false.",
+                },
+            },
+            "required": ["query"],
         },
     },
     {
@@ -409,31 +555,45 @@ For any small or precise UI element (URL bar, button, checkbox, menu item):
   3. Read exact coordinates from the zoomed image using the caption formula
   4. mouse_click(real_x, real_y)
 
-BROWSER INTERACTION STRATEGY (in order of preference)
-------------------------------------------------------
-1. NAVIGATION / SEARCH  →  browser_navigate(url_or_query)
-   Never click the address bar. browser_navigate is instant and exact.
+CLICKING STRATEGY — STRICT PRIORITY ORDER
+------------------------------------------
+For any element you need to click, follow this order top-to-bottom.
+Only move to the next step if the current one fails or is not applicable.
 
-2. IN-PAGE LINKS (go to a page)  →  browser_fetch_links(url) + browser_navigate
-   Fetch the current page's links, find the exact URL for the target link,
-   then navigate to it directly. No Chrome permissions needed. Always works.
-   Workflow:
-     a. browser_fetch_links("https://current-page.com", filter="php tutorial")
-     b. browser_navigate("https://exact-url-from-results.com/page")
+STEP 1 → ax_click(description)          [best for native apps — macOS only]
+   The macOS Accessibility API gives the OS-exact position of every element.
+   No coordinates, no guessing.
+   Examples: ax_click("PHP Introduction"), ax_click("Next button")
+   Call ax_list_elements(filter="keyword") first if unsure of the exact label.
 
-3. IN-PAGE CLICKS (buttons, forms, JS-heavy sites)  →  browser_js(code)
-   Try this if you need to click something that isn't a plain link.
-   IF browser_js returns BROWSER_JS_PERMISSION_DENIED:
-     → Fall back immediately to browser_fetch_links + browser_navigate
-     → NEVER fall back to mouse_click for web page elements
+STEP 2 → vision_find(query, click=true)  [best for web content & cross-platform]
+   OmniParser AI model reads the screenshot and finds ANY visible element.
+   Works on every app, every OS — purely pixel-based, no OS API needed.
+   Use when ax_click fails or for web page content (links, buttons inside pages).
+   Examples: vision_find("PHP Introduction link", click=true)
+             vision_find("Next button", click=true)
 
-4. NATIVE APP UI (non-browser)  →  keyboard shortcuts first, mouse_click last
-   For clicking buttons/icons in native apps (not web pages):
-   Try keyboard shortcut first, then zoom_region + mouse_click as last resort.
+STEP 3 → browser_navigate(url_or_query)  [for navigating to a URL]
+   Direct URL navigation — never clicks anything.
+
+STEP 4 → browser_fetch_links + browser_navigate  [for clicking a known link]
+   When vision_find and ax_click both fail AND you can find the URL:
+     a. browser_fetch_links(current_url, filter="keyword") → find exact href
+     b. browser_navigate(exact_url)                        → go there
+
+STEP 5 → browser_js(code)               [last web resort — often fails]
+   ⚠ ONLY use if all above failed.
+   ⚠ Requires "Allow JavaScript from Apple Events" in Chrome — usually disabled.
+   ⚠ If it returns BROWSER_JS_PERMISSION_DENIED, do NOT retry. Use step 4.
+
+STEP 6 → mouse_click(x, y)              [absolute last resort]
+   Only when everything above fails.
+   Use zoom_region first to read precise coordinates.
 
 RULES
 1. screenshot() to see the current state before acting.
-2. For web page interaction: always use browser_js — NEVER mouse_click on web elements.
+2. For web links and buttons: follow the 5-step priority above — do NOT jump
+   straight to browser_js. ax_click works for Chrome web content.
 3. For browser navigation: always use browser_navigate — NEVER click address bar.
 4. After a page load or major action: screenshot() once to confirm, then continue.
 5. On {_OS_LABEL}: Cmd+Space=Spotlight, Cmd+Tab=switch app, Cmd+A=select all.
@@ -442,6 +602,17 @@ RULES
 
 EFFICIENCY: Screenshots cost tokens. Only take one when you need to see
 the current state to plan the next action.
+
+OUTPUT FORMAT — MANDATORY (saves tokens and API costs)
+------------------------------------------------------
+- Respond with tool calls ONLY. No explanation, no commentary, no "I will now...".
+- If you must reason first, ONE sentence max — then the tool call.
+- Never describe what you just did — the tool result already shows it.
+- Never say "Let me", "I'll", "Now I will", "I can see", "It seems", "I notice".
+- task_complete summary: 1-2 sentences only — what was done, nothing else.
+- Wrong example:  "I can see the Chrome browser is visible on the screen.
+                   I will now click the close button to close it."
+- Right example:  [tool call: ax_click("close button")]
 """
 
 
@@ -468,11 +639,16 @@ class Orchestrator:
     """
 
     def __init__(self, llm: Optional[ClaudeLLM] = None):
-        self._llm = llm or ClaudeLLM(max_tokens=4096)
+        # 1024 tokens is plenty for tool calls + short reasoning.
+        # Cutting from 4096 saves ~75% of output token cost per iteration.
+        self._llm = llm or ClaudeLLM(max_tokens=1024)
         # Lazy-init tools only when needed
         self._screen = None
         self._mouse = None
         self._keyboard = None
+        self._ax_tool = None       # AccessibilityTool — initialised on first use
+        self._vision_service = None  # VisionService — initialised on first use
+        self._experience_store = None  # ExperienceStore — lazy init
         # Load calibration once at startup — applied to every click/move
         self._calibration = self._load_calibration()
         if self._calibration:
@@ -492,6 +668,22 @@ class Orchestrator:
                 )
         else:
             logger.info("No screen calibration found — using raw coordinates. Run 'ultron calibrate' for accuracy.")
+
+    def _get_experience_store(self):
+        """Lazy-init the ExperienceStore (ChromaDB backed)."""
+        if self._experience_store is None:
+            try:
+                from ultron.vectorstore.chroma_store import ChromaVectorStore
+                from ultron.memory.experience_store import ExperienceStore
+                from ultron.config import UltronConfig
+                vs = ChromaVectorStore(
+                    persist_dir=UltronConfig.CHROMA_PERSIST_DIR
+                )
+                self._experience_store = ExperienceStore(vs)
+            except Exception as e:
+                logger.warning(f"ExperienceStore unavailable: {e}")
+                self._experience_store = None
+        return self._experience_store
 
     @staticmethod
     def _load_calibration() -> dict | None:
@@ -598,6 +790,91 @@ class Orchestrator:
         logger.debug(f"Pruned {len(to_strip)} old screenshot image(s) from history")
         return pruned
 
+    # How many of the most-recent tool-result turns to keep at full length.
+    # Older turns beyond this window have their text truncated to 120 chars.
+    _TOOL_RESULT_KEEP_FULL = 4
+    # Characters to keep when truncating old tool result text
+    _TOOL_RESULT_TRUNC_LEN = 120
+
+    @staticmethod
+    def _prune_old_tool_results(messages: list[dict],
+                                keep_full: int = 4,
+                                trunc_len: int = 120) -> list[dict]:
+        """Truncate text in old tool_result turns to save input tokens.
+
+        The most recent `keep_full` tool-result user turns are kept intact
+        (Claude needs full context for recent steps).  Older ones are trimmed
+        to `trunc_len` characters — enough to remind Claude what happened
+        without sending kilobytes of stale text.
+
+        Screenshots are handled separately by _prune_old_screenshots and
+        are not touched here.
+        """
+        # Collect indices of user messages that are pure tool_result batches
+        tool_result_indices = []
+        for i, msg in enumerate(messages):
+            if msg.get("role") != "user":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            # Only consider messages whose every block is a tool_result
+            if all(
+                isinstance(b, dict) and b.get("type") == "tool_result"
+                for b in content
+            ):
+                tool_result_indices.append(i)
+
+        # Keep the most recent `keep_full` intact, truncate the rest
+        if len(tool_result_indices) <= keep_full:
+            return messages
+
+        to_truncate = set(tool_result_indices[:-keep_full])
+        pruned = []
+        for i, msg in enumerate(messages):
+            if i not in to_truncate:
+                pruned.append(msg)
+                continue
+
+            # Truncate text content in each tool_result block
+            new_content = []
+            for block in msg.get("content", []):
+                if not (isinstance(block, dict) and block.get("type") == "tool_result"):
+                    new_content.append(block)
+                    continue
+
+                result_content = block.get("content")
+                if isinstance(result_content, str):
+                    # Plain string content
+                    if len(result_content) > trunc_len:
+                        result_content = result_content[:trunc_len] + "…[truncated]"
+                    new_content.append({**block, "content": result_content})
+                elif isinstance(result_content, list):
+                    # Rich content list — truncate text blocks, skip images
+                    new_blocks = []
+                    for c in result_content:
+                        if isinstance(c, dict) and c.get("type") == "image":
+                            continue  # already handled by _prune_old_screenshots
+                        if isinstance(c, dict) and c.get("type") == "text":
+                            txt = c.get("text", "")
+                            if len(txt) > trunc_len:
+                                txt = txt[:trunc_len] + "…[truncated]"
+                            new_blocks.append({**c, "text": txt})
+                        else:
+                            new_blocks.append(c)
+                    if not new_blocks:
+                        new_blocks = [{"type": "text", "text": "[result truncated]"}]
+                    new_content.append({**block, "content": new_blocks})
+                else:
+                    new_content.append(block)
+
+            pruned.append({**msg, "content": new_content})
+
+        logger.debug(
+            f"Truncated {len(to_truncate)} old tool-result turn(s) in history"
+        )
+        return pruned
+
     # ── Main entry point ───────────────────────────────────────────
 
     def run(self, goal: str, on_step=None) -> OrchestratorResult:
@@ -616,24 +893,92 @@ class Orchestrator:
         steps = []
         iterations = 0
 
+        # ── Loop-breaker counters ───────────────────────────────────
+        # Track how many times each "query root word" (first word of
+        # a vision_find / ax_click query) has been tried consecutively.
+        # After LOOP_BREAK_THRESHOLD retries we inject a live system-
+        # prompt warning so Claude switches strategy automatically.
+        LOOP_BREAK_THRESHOLD = 3
+        query_retry_counts: dict[str, int] = {}   # {root_word → count}
+
+        # ── Recall past experience ──────────────────────────────────
+        # Look up similar tasks we've completed before and inject their
+        # lessons (shortcuts, effective sequences, antipatterns) into the
+        # system prompt so we skip the same mistakes.
+        exp_store = self._get_experience_store()
+        experience_hints = ""
+        if exp_store:
+            try:
+                experience_hints = exp_store.recall_hints(goal)
+                if experience_hints:
+                    logger.info("Experience hints loaded for this task")
+                    logger.debug(f"Hints:\n{experience_hints}")
+            except Exception as e:
+                logger.debug(f"Could not recall experience: {e}")
+
         while iterations < MAX_ITERATIONS:
             iterations += 1
             logger.debug(f"Iteration {iterations}")
 
-            # ── Prune old screenshots before sending ───────────────
-            # Only keep the MOST RECENT screenshot image in history.
-            # Previous screenshots are worthless for deciding the next
-            # action and add megabytes of tokens to every API call.
+            # ── Inter-iteration delay (rate-limit protection) ───────
+            # Skip the delay on the very first call so startup feels instant.
+            if iterations > 1 and LOOP_DELAY > 0:
+                logger.debug(f"Sleeping {LOOP_DELAY}s before next API call")
+                time.sleep(LOOP_DELAY)
+
+            # ── Prune history before sending ────────────────────────
+            # 1. Drop old screenshot images  (saves most tokens)
+            # 2. Truncate old tool-result text (keeps context manageable)
             pruned = self._prune_old_screenshots(messages)
+            pruned = self._prune_old_tool_results(
+                pruned,
+                keep_full=self._TOOL_RESULT_KEEP_FULL,
+                trunc_len=self._TOOL_RESULT_TRUNC_LEN,
+            )
             logger.debug(
                 f"History: {len(messages)} msgs → {len(pruned)} after prune"
             )
 
             # ── Ask Claude what to do next ─────────────────────────
+            # On the first iteration, PREPEND experience hints so they
+            # appear BEFORE the tool-priority rules and are treated as
+            # the highest-priority instructions, not a footnote.
+            # On every iteration, also prepend any active loop alerts.
+            system_prompt = ORCHESTRATOR_SYSTEM
+            if iterations == 1 and experience_hints:
+                system_prompt = experience_hints + "\n\n" + system_prompt
+
+            # Build loop-alert block for any query root retried ≥ threshold
+            loop_alerts = [
+                (root, count) for root, count in query_retry_counts.items()
+                if count >= LOOP_BREAK_THRESHOLD
+            ]
+            if loop_alerts:
+                alert_lines = ["⚠️  LOOP DETECTED — MANDATORY STRATEGY CHANGE:"]
+                for root, count in loop_alerts:
+                    alert_lines.append(
+                        f"  • Queries starting with '{root}' have been tried "
+                        f"{count} times — this approach is BLOCKED. "
+                        "Do NOT try any variation of it."
+                    )
+                alert_lines += [
+                    "Required alternatives (pick one or more):",
+                    "  1. browser_navigate to the target page DIRECTLY by URL",
+                    "  2. browser_get_elements to discover what links exist",
+                    "  3. browser_js — click by visible text: "
+                    "[...document.querySelectorAll('a')]"
+                    ".find(a=>a.textContent.includes('...')).click()",
+                    "  4. vision_find with a MORE SPECIFIC query "
+                    "(e.g. include location: 'PHP Intro in LEFT SIDEBAR')",
+                    "",
+                ]
+                loop_alert_block = "\n".join(alert_lines) + "\n\n"
+                system_prompt = loop_alert_block + system_prompt
+
             response = self._llm.call_with_tools(
                 messages=pruned,
                 tools=TOOLS,
-                system=ORCHESTRATOR_SYSTEM,
+                system=system_prompt,
             )
 
             # Append assistant turn to history
@@ -703,6 +1048,26 @@ class Orchestrator:
                 if on_step:
                     on_step(step)
 
+                # ── Update loop-breaker counters ────────────────────
+                if tool_name in ("vision_find", "ax_click", "ax_find"):
+                    q = tool_input.get("query", "")
+                    root = q.strip().lower().split()[0] if q.strip() else ""
+                    if root:
+                        query_retry_counts[root] = (
+                            query_retry_counts.get(root, 0) + 1
+                        )
+                        count = query_retry_counts[root]
+                        if count == LOOP_BREAK_THRESHOLD:
+                            logger.warning(
+                                f"Loop breaker triggered: query root '{root}' "
+                                f"tried {count} times — injecting strategy alert"
+                            )
+                elif tool_name in ("browser_navigate", "browser_js",
+                                   "browser_get_elements"):
+                    # A different navigation strategy was used — reset all counts
+                    # so past loops don't haunt unrelated future steps.
+                    query_retry_counts.clear()
+
                 # task_complete → signal loop exit
                 if tool_name == "task_complete":
                     done = True
@@ -734,6 +1099,36 @@ class Orchestrator:
 
             if done:
                 logger.info("Orchestrator: task_complete received")
+                # ── Save experience so future runs learn from this one ──
+                if exp_store:
+                    try:
+                        from ultron.memory.experience_store import (
+                            distill_experience, enhance_with_llm
+                        )
+                        experience = distill_experience(
+                            goal=goal,
+                            summary=summary,
+                            steps=steps,
+                            success=True,
+                        )
+                        # LLM-enhance the recipe for richer insights
+                        # (catches context like "sidebar appears AFTER one nav click")
+                        try:
+                            experience = enhance_with_llm(
+                                experience, steps, self._llm
+                            )
+                        except Exception as llm_e:
+                            logger.debug(
+                                f"LLM recipe enhancement skipped: {llm_e}"
+                            )
+                        exp_store.save(experience)
+                        logger.info(
+                            f"Experience saved: {len(experience.key_steps)} key steps, "
+                            f"{len(experience.shortcuts)} shortcuts, "
+                            f"{len(experience.antipatterns)} antipatterns"
+                        )
+                    except Exception as e:
+                        logger.warning(f"Could not save experience: {e}")
                 return OrchestratorResult(
                     goal=goal,
                     summary=summary,
@@ -766,10 +1161,34 @@ class Orchestrator:
         if name == "screenshot":
             return self._tool_screenshot()
 
+        if name == "app_control":
+            return self._tool_app_control(
+                app=inputs["app"],
+                action=inputs["action"],
+            )
+
+        if name == "get_current_url":
+            return self._tool_get_current_url()
+
         if name == "zoom_region":
             return self._tool_zoom_region(
                 inputs["x"], inputs["y"],
                 inputs["width"], inputs["height"],
+            )
+
+        # ── Accessibility tools (macOS AX API — exact positioning) ───
+        if name == "ax_list_elements":
+            return self._tool_ax_list(
+                inputs.get("app"), inputs.get("filter", "")
+            )
+        if name == "ax_find":
+            return self._tool_ax_find(inputs["query"], inputs.get("app"))
+        if name == "ax_click":
+            return self._tool_ax_click(inputs["query"], inputs.get("app"))
+        if name == "vision_find":
+            return self._tool_vision_find(
+                inputs["query"],
+                click=inputs.get("click", False),
             )
 
         if name == "browser_navigate":
@@ -910,46 +1329,199 @@ class Orchestrator:
         if img.width != logical_w or img.height != logical_h:
             img = img.resize((logical_w, logical_h), PILImage.LANCZOS)
 
-        # Step 2 — only downscale for very large monitors (>2048px logical).
-        # Keeping the image at logical resolution means coordinates Claude reads
-        # map 1:1 to pyautogui — NO multiplier math needed.
-        # 2048 covers all common laptops (1792, 1920) without an extra scale step.
-        MAX_SEND_WIDTH = 2048
+        # Step 2 — cap send width at 1280px.
+        # Rationale: screenshots are the biggest token cost in the loop.
+        # A 1792×1120 PNG was ~3-4 MB; JPEG at 1280px wide is ~150-250 KB —
+        # a 15-20× reduction with no meaningful loss for UI recognition.
+        # We track the scale factor so Claude still reads correct coordinates:
+        # if the image is sent at 1280px but the logical space is 1792px,
+        # Claude must multiply its x/y by (1792/1280 = 1.4) before clicking.
+        # We tell Claude this explicitly in the coord_note.
+        MAX_SEND_WIDTH = 1280
+        send_w, send_h = logical_w, logical_h
+        scale_factor = 1.0
         coord_note = ""
+
         if logical_w > MAX_SEND_WIDTH:
-            scale = MAX_SEND_WIDTH / logical_w
+            scale_factor = MAX_SEND_WIDTH / logical_w
             send_w = MAX_SEND_WIDTH
-            send_h = int(logical_h * scale)
+            send_h = int(logical_h * scale_factor)
             img = img.resize((send_w, send_h), PILImage.LANCZOS)
+            inv = 1.0 / scale_factor
             coord_note = (
-                f" NOTE: image downscaled from {logical_w}×{logical_h} to "
-                f"{send_w}×{send_h}. Scale factor={1/scale:.4f}. "
-                f"Multiply image coordinates by {1/scale:.4f} before clicking."
+                f" IMPORTANT: image sent at {send_w}×{send_h} but your "
+                f"coordinate space is {logical_w}×{logical_h}. "
+                f"Multiply any x/y you read from this image by {inv:.4f} "
+                f"before using mouse_click / mouse_move."
             )
 
+        # Step 3 — encode as JPEG (not PNG) for massive size reduction.
+        # JPEG quality=72 gives excellent UI clarity at ~10× smaller than PNG.
+        # Claude's vision API accepts image/jpeg natively.
         buf = io.BytesIO()
-        img.save(buf, format="PNG", optimize=True)
-        b64 = base64.standard_b64encode(buf.getvalue()).decode()
+        # Convert RGBA → RGB if needed (JPEG doesn't support alpha channel)
+        if img.mode in ("RGBA", "P"):
+            img = img.convert("RGB")
+        img.save(buf, format="JPEG", quality=72, optimize=True)
+        raw_bytes = buf.getvalue()
+        b64 = base64.standard_b64encode(raw_bytes).decode()
+
+        size_kb = len(raw_bytes) // 1024
+        logger.debug(f"Screenshot encoded: {send_w}×{send_h} JPEG, {size_kb} KB")
 
         return [
             {
                 "type": "image",
                 "source": {
                     "type": "base64",
-                    "media_type": "image/png",
+                    "media_type": "image/jpeg",
                     "data": b64,
                 },
             },
             {
                 "type": "text",
                 "text": (
-                    f"Screenshot taken. "
+                    f"Screenshot taken ({size_kb} KB). "
                     f"Coordinate space: {logical_w}×{logical_h}px logical "
                     f"(use these values directly for mouse_click / mouse_move)."
                     f"{coord_note}"
                 ),
             },
         ]
+
+    # ── Accessibility tool accessor ───────────────────────────────────────────
+
+    def _get_ax(self):
+        """Lazy-init AccessibilityTool with training log dir wired in."""
+        if not hasattr(self, "_ax_tool") or self._ax_tool is None:
+            from ultron.tools.accessibility_tool import AccessibilityTool
+            from ultron.config import DATA_DIR
+            log_dir = str(Path(DATA_DIR) / "training_data")
+            self._ax_tool = AccessibilityTool(training_log_dir=log_dir)
+        return self._ax_tool
+
+    def _tool_ax_list(self, app: str = None, filter_text: str = "") -> str:
+        """List interactive elements in an app via the AX API."""
+        ax = self._get_ax()
+        if not ax.is_available():
+            return ax.availability_message()
+        return ax.list_elements(app=app, filter_text=filter_text, interactive_only=True)
+
+    def _tool_ax_find(self, query: str, app: str = None) -> str:
+        """Find one element by description and return its exact position."""
+        ax = self._get_ax()
+        if not ax.is_available():
+            return ax.availability_message()
+        result = ax.find(query, app=app)
+        if not result.success:
+            return f"Element not found: {result.error}"
+        elem = result.element
+        cx, cy = elem.centre
+        lines = [
+            f"Found: {elem}",
+            f"Centre: ({cx}, {cy})  — use mouse_click(x={cx}, y={cy}) to click it",
+        ]
+        if len(result.matches) > 1:
+            lines.append(f"\nOther candidates ({len(result.matches)-1}):")
+            for m in result.matches[1:4]:
+                lines.append(f"  {m}")
+        return "\n".join(lines)
+
+    def _tool_ax_click(self, query: str, app: str = None) -> str:
+        """Find an element by description and click it via the AX API."""
+        ax = self._get_ax()
+        if not ax.is_available():
+            return ax.availability_message()
+
+        # Take a screenshot first so we have a path to log with training data
+        screenshot_path = None
+        try:
+            screen = self._get_screen()
+            sr = screen.screenshot()
+            if sr.success:
+                screenshot_path = sr.output
+        except Exception:
+            pass
+
+        success, message = ax.click(query, app=app, screenshot_path=screenshot_path)
+        if not success:
+            return (
+                f"ax_click failed: {message}\n"
+                f"Fallback: try ax_list_elements(filter='{query[:20]}') to see "
+                f"available elements, then ax_click with the exact label shown."
+            )
+        return message
+
+    # ── Vision (OmniParser) ───────────────────────────────────────────────────
+
+    def _get_vision_service(self):
+        """Lazy-init the VisionService singleton."""
+        if self._vision_service is None:
+            from ultron.vision import get_vision_service
+            from ultron.config import DATA_DIR
+            model_dir = Path(DATA_DIR) / "models" / "omniparser"
+            self._vision_service = get_vision_service(model_dir=model_dir)
+        return self._vision_service
+
+    def _tool_vision_find(self, query: str, click: bool = False) -> str:
+        """Find a UI element with OmniParser and optionally click it."""
+        svc = self._get_vision_service()
+
+        if not svc.is_any_available():
+            return (
+                "vision_find unavailable: OmniParser models not installed.\n"
+                "Install: pip install torch ultralytics transformers huggingface_hub\n"
+                "Models (~1.2 GB) will auto-download from HuggingFace on first use."
+            )
+
+        # Take a fresh screenshot — MUST resize to logical resolution so that
+        # OmniParser bbox coordinates match pyautogui's click coordinate space.
+        # On Retina/HiDPI displays the raw screenshot is 2× physical pixels
+        # (e.g. 3584×2240) but pyautogui uses logical pixels (e.g. 1792×1120).
+        try:
+            import pyautogui
+            from PIL import Image as PILImage
+            logical_w, logical_h = pyautogui.size()
+            screen = self._get_screen()
+            sr = screen.screenshot()
+            if not sr.success:
+                return f"vision_find: screenshot failed — {sr.error}"
+            img = PILImage.open(sr.output).convert("RGB")
+            # Rescale physical → logical so element coordinates are click-ready
+            if img.width != logical_w or img.height != logical_h:
+                logger.debug(
+                    f"vision_find: rescaling screenshot from "
+                    f"{img.width}×{img.height} → {logical_w}×{logical_h} (logical px)"
+                )
+                img = img.resize((logical_w, logical_h), PILImage.LANCZOS)
+        except Exception as e:
+            return f"vision_find: could not capture screenshot — {e}"
+
+        if click:
+            # find + click in one call
+            import pyautogui
+            success, msg = svc.find_element_and_click(
+                img, query, click_fn=pyautogui.click
+            )
+            return msg if success else f"vision_find failed: {msg}"
+        else:
+            # find only — return position info
+            result = svc.find_element(img, query)
+            if not result.success or result.element is None:
+                return (
+                    f"vision_find: no element matched '{query}'.\n"
+                    f"Error: {result.error}\n"
+                    f"Tip: try a more specific description or take a screenshot first."
+                )
+            el = result.element
+            cx, cy = el.centre
+            return (
+                f"Found '{query}' → [{el.role}] '{el.label}' "
+                f"at centre=({cx},{cy}), bbox=({el.x},{el.y},{el.width},{el.height}), "
+                f"confidence={el.confidence:.2f} [{el.provider}]. "
+                f"Call mouse_click({cx}, {cy}) to click it, "
+                f"or use vision_find('{query}', click=true) to find+click in one step."
+            )
 
     def _tool_zoom_region(self, x: int, y: int, width: int, height: int) -> list:
         """Crop a region of the screen and return it magnified 3× for precise inspection.
@@ -1320,6 +1892,249 @@ end tell
             return content
         except Exception as e:
             return f"Read failed: {e}"
+
+    # ── App name → process/executable lookup (Windows needs this) ─────────────
+    # Maps friendly app names to their Windows process name (Task Manager name).
+    # macOS and Linux use the display name directly so this is Windows-only.
+    _WIN_PROCESS_MAP: dict[str, str] = {
+        "google chrome":  "chrome.exe",
+        "chrome":         "chrome.exe",
+        "firefox":        "firefox.exe",
+        "safari":         "safari.exe",
+        "edge":           "msedge.exe",
+        "microsoft edge": "msedge.exe",
+        "vs code":        "Code.exe",
+        "vscode":         "Code.exe",
+        "visual studio code": "Code.exe",
+        "spotify":        "Spotify.exe",
+        "slack":          "slack.exe",
+        "discord":        "Discord.exe",
+        "zoom":           "Zoom.exe",
+        "teams":          "Teams.exe",
+        "microsoft teams":"Teams.exe",
+        "notepad":        "notepad.exe",
+        "notepad++":      "notepad++.exe",
+        "word":           "WINWORD.EXE",
+        "microsoft word": "WINWORD.EXE",
+        "excel":          "EXCEL.EXE",
+        "microsoft excel":"EXCEL.EXE",
+        "powerpoint":     "POWERPNT.EXE",
+        "outlook":        "OUTLOOK.EXE",
+        "explorer":       "explorer.exe",
+        "file explorer":  "explorer.exe",
+        "terminal":       "wt.exe",          # Windows Terminal
+        "cmd":            "cmd.exe",
+        "powershell":     "powershell.exe",
+        "calculator":     "Calculator.exe",
+        "paint":          "mspaint.exe",
+        "vlc":            "vlc.exe",
+        "obs":            "obs64.exe",
+        "figma":          "Figma.exe",
+        "notion":         "Notion.exe",
+        "1password":      "1Password.exe",
+    }
+
+    # Linux command names (how to launch/kill on Linux)
+    _LINUX_CMD_MAP: dict[str, str] = {
+        "google chrome":  "google-chrome",
+        "chrome":         "google-chrome",
+        "chromium":       "chromium-browser",
+        "firefox":        "firefox",
+        "vs code":        "code",
+        "vscode":         "code",
+        "visual studio code": "code",
+        "spotify":        "spotify",
+        "slack":          "slack",
+        "discord":        "discord",
+        "zoom":           "zoom",
+        "teams":          "teams",
+        "vlc":            "vlc",
+        "gimp":           "gimp",
+        "obs":            "obs",
+    }
+
+    def _tool_app_control(self, app: str, action: str) -> str:
+        """Cross-platform open / close / focus / check for any application.
+
+        Strategy (tried in order, returns on first success):
+          macOS   → AppleScript  (most reliable, no permissions needed)
+          Windows → shell commands (start / taskkill / tasklist)
+          Linux   → subprocess (xdg-open / pkill / pgrep)
+
+        If every platform-native attempt fails, returns a descriptive error
+        so the orchestrator can fall back to the screenshot + keyboard approach.
+        """
+        import subprocess
+
+        os_name = platform.system()
+        app_lower = app.strip().lower()
+
+        # ── Helper: run a shell command, return (ok, stdout, stderr) ──────
+        def _run(cmd: list[str] | str, shell: bool = False, timeout: int = 10):
+            try:
+                r = subprocess.run(
+                    cmd, shell=shell, capture_output=True,
+                    text=True, timeout=timeout,
+                )
+                return r.returncode == 0, r.stdout.strip(), r.stderr.strip()
+            except subprocess.TimeoutExpired:
+                return False, "", "timeout"
+            except Exception as exc:
+                return False, "", str(exc)
+
+        # ══════════════════════════════════════════════════════════════════
+        # macOS — AppleScript handles every action cleanly
+        # ══════════════════════════════════════════════════════════════════
+        if os_name == "Darwin":
+            if action == "open":
+                script = f'tell application "{app}" to activate'
+            elif action == "close":
+                script = f'tell application "{app}" to quit'
+            elif action == "focus":
+                script = f'tell application "{app}" to activate'
+            elif action == "check":
+                script = (
+                    f'tell application "System Events" to '
+                    f'(name of processes) contains "{app}"'
+                )
+            else:
+                return f"app_control: unknown action '{action}'"
+
+            ok, out, err = _run(["osascript", "-e", script])
+            if ok or (action == "check" and out in ("true", "false")):
+                if action == "check":
+                    running = out == "true"
+                    return f"{app} is {'running' if running else 'not running'}."
+                return f"{app}: {action} succeeded."
+
+            # AppleScript failed — log and return error for fallback
+            logger.warning(f"app_control macOS failed ({app} {action}): {err}")
+            return (
+                f"app_control: native command failed for '{app}' ({action}). "
+                f"Reason: {err or 'unknown'}. "
+                "Fall back to screenshot + keyboard approach."
+            )
+
+        # ══════════════════════════════════════════════════════════════════
+        # Windows — start / taskkill / tasklist
+        # ══════════════════════════════════════════════════════════════════
+        elif os_name == "Windows":
+            # Resolve process name for kill/check
+            proc = self._WIN_PROCESS_MAP.get(app_lower, app.replace(" ", "") + ".exe")
+
+            if action in ("open", "focus"):
+                # `start` launches by display name (works for registered apps)
+                ok, out, err = _run(f'start "" "{app}"', shell=True)
+                if ok:
+                    return f"{app}: opened."
+                # Fallback: try launching the exe directly
+                ok, out, err = _run(f'"{proc}"', shell=True)
+                if ok:
+                    return f"{app}: opened via {proc}."
+                logger.warning(f"app_control Windows open failed: {err}")
+                return (
+                    f"app_control: could not open '{app}'. "
+                    "Fall back to screenshot + keyboard approach."
+                )
+
+            elif action == "close":
+                ok, out, err = _run(
+                    ["taskkill", "/IM", proc, "/F"], timeout=8
+                )
+                if ok:
+                    return f"{app}: closed (killed {proc})."
+                logger.warning(f"app_control Windows close failed: {err}")
+                return (
+                    f"app_control: could not close '{app}' (tried {proc}). "
+                    "Fall back to screenshot + keyboard approach."
+                )
+
+            elif action == "check":
+                ok, out, err = _run(
+                    ["tasklist", "/FI", f"IMAGENAME eq {proc}", "/NH"]
+                )
+                running = proc.lower() in out.lower()
+                return f"{app} is {'running' if running else 'not running'}."
+
+            return f"app_control: unknown action '{action}'"
+
+        # ══════════════════════════════════════════════════════════════════
+        # Linux — xdg-open / pkill / pgrep
+        # ══════════════════════════════════════════════════════════════════
+        elif os_name == "Linux":
+            cmd_name = self._LINUX_CMD_MAP.get(app_lower, app_lower.replace(" ", "-"))
+
+            if action in ("open", "focus"):
+                # Try the resolved command name first, then xdg-open
+                ok, _, err = _run([cmd_name], timeout=3)
+                if not ok:
+                    ok, _, err = _run(["xdg-open", app], timeout=3)
+                if ok:
+                    return f"{app}: opened."
+                logger.warning(f"app_control Linux open failed: {err}")
+                return (
+                    f"app_control: could not open '{app}'. "
+                    "Fall back to screenshot + keyboard approach."
+                )
+
+            elif action == "close":
+                ok, _, err = _run(["pkill", "-f", cmd_name])
+                if ok:
+                    return f"{app}: closed."
+                logger.warning(f"app_control Linux close failed: {err}")
+                return (
+                    f"app_control: could not close '{app}'. "
+                    "Fall back to screenshot + keyboard approach."
+                )
+
+            elif action == "check":
+                ok, out, _ = _run(["pgrep", "-f", cmd_name])
+                running = bool(out.strip())
+                return f"{app} is {'running' if running else 'not running'}."
+
+            return f"app_control: unknown action '{action}'"
+
+        else:
+            return (
+                f"app_control: unsupported OS '{os_name}'. "
+                "Fall back to screenshot + keyboard approach."
+            )
+
+    def _tool_get_current_url(self, browser: str = "Google Chrome") -> str:
+        """Return the URL currently loaded in the frontmost browser tab.
+
+        Uses AppleScript on macOS to read the active tab URL from Chrome
+        (or any other supported browser).  This lets the orchestrator
+        discover the exact deep URL after a multi-step navigation, so it
+        can store it as a shortcut in the experience record and skip the
+        same navigation on the next run.
+        """
+        import subprocess
+
+        if platform.system() != "Darwin":
+            return "get_current_url: only supported on macOS (uses AppleScript)."
+
+        script = f'''
+tell application "{browser}"
+    if (count of windows) = 0 then return "error: no browser window open"
+    return URL of active tab of front window
+end tell
+'''
+        try:
+            r = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True, text=True, timeout=8,
+            )
+            url = r.stdout.strip()
+            if r.returncode != 0 or not url:
+                err = r.stderr.strip() or "no output"
+                return f"get_current_url: could not read URL ({err})"
+            logger.info(f"get_current_url → {url}")
+            return f"Current URL: {url}"
+        except subprocess.TimeoutExpired:
+            return "get_current_url: AppleScript timed out — browser may be busy"
+        except Exception as e:
+            return f"get_current_url: {e}"
 
     def _tool_write_file(self, path: str, content: str, mode: str = "write") -> str:
         """Write content to a file."""

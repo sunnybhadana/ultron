@@ -1,6 +1,7 @@
 """Claude LLM provider using Anthropic SDK."""
 
 import logging
+import time
 from typing import Optional
 from anthropic import Anthropic, APIConnectionError, RateLimitError, APIStatusError
 
@@ -91,6 +92,11 @@ class ClaudeLLM(LLMProvider):
             logger.error(error_msg)
             raise RuntimeError(error_msg) from e
 
+    # Number of times to retry on 429 / transient errors
+    _MAX_RETRIES = 4
+    # Initial back-off in seconds; doubles each attempt (1 → 2 → 4 → 8)
+    _INITIAL_BACKOFF = 1.0
+
     def call_with_tools(
         self,
         messages: list[dict],
@@ -104,6 +110,9 @@ class ClaudeLLM(LLMProvider):
         Message object so the caller can inspect tool_use blocks and
         manage the conversation history itself.
 
+        Automatically retries up to _MAX_RETRIES times on RateLimitError (429)
+        or transient 5xx errors with exponential back-off.
+
         Args:
             messages: Full conversation history in Anthropic format.
             tools: List of tool definitions (Anthropic tool schema format).
@@ -113,22 +122,55 @@ class ClaudeLLM(LLMProvider):
         Returns:
             anthropic.types.Message — caller inspects .content for tool_use blocks.
         """
-        try:
-            return self.client.messages.create(
-                model=self.model,
-                max_tokens=max_tokens,
-                system=system or "You are a helpful assistant.",
-                tools=tools,
-                messages=messages,
-            )
-        except APIConnectionError as e:
-            raise RuntimeError(f"Anthropic API connection failed: {e}") from e
-        except RateLimitError as e:
-            raise RuntimeError(f"Anthropic API rate limit: {e}") from e
-        except APIStatusError as e:
-            raise RuntimeError(f"Anthropic API error ({e.status_code}): {e.message}") from e
-        except Exception as e:
-            raise RuntimeError(f"Tool-use call failed: {e}") from e
+        delay = self._INITIAL_BACKOFF
+        last_err: Exception = RuntimeError("Unknown error")
+
+        for attempt in range(1, self._MAX_RETRIES + 1):
+            try:
+                return self.client.messages.create(
+                    model=self.model,
+                    max_tokens=max_tokens,
+                    system=system or "You are a helpful assistant.",
+                    tools=tools,
+                    messages=messages,
+                )
+
+            except RateLimitError as e:
+                last_err = e
+                if attempt < self._MAX_RETRIES:
+                    logger.warning(
+                        f"Rate limit hit (attempt {attempt}/{self._MAX_RETRIES}). "
+                        f"Retrying in {delay:.1f}s…"
+                    )
+                    time.sleep(delay)
+                    delay *= 2
+                else:
+                    raise RuntimeError(
+                        f"Anthropic API rate limit exceeded after {self._MAX_RETRIES} attempts: {e}"
+                    ) from e
+
+            except APIStatusError as e:
+                # Retry on 5xx (server-side transient errors) only
+                if e.status_code >= 500 and attempt < self._MAX_RETRIES:
+                    last_err = e
+                    logger.warning(
+                        f"Anthropic 5xx error {e.status_code} (attempt {attempt}/{self._MAX_RETRIES}). "
+                        f"Retrying in {delay:.1f}s…"
+                    )
+                    time.sleep(delay)
+                    delay *= 2
+                else:
+                    raise RuntimeError(
+                        f"Anthropic API error ({e.status_code}): {e.message}"
+                    ) from e
+
+            except APIConnectionError as e:
+                raise RuntimeError(f"Anthropic API connection failed: {e}") from e
+
+            except Exception as e:
+                raise RuntimeError(f"Tool-use call failed: {e}") from e
+
+        raise RuntimeError(f"call_with_tools failed after retries: {last_err}") from last_err
 
     def generate_with_image(
         self,

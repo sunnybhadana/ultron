@@ -31,10 +31,35 @@ anthropic>=0.25.0              # Claude API
 ollama>=0.1.0                  # Local Ollama (offline mode)
 
 # ── Desktop Automation Tools ──────────────────────────────────────
-pyautogui>=0.9.54              # Keyboard, mouse, screenshot control
+pyautogui>=0.9.41              # Keyboard, mouse, screenshot control
 pyperclip>=1.8.0               # Clipboard access
-pygetwindow>=0.0.9             # Window management
+# IMPORTANT: atomacos downgrades pygetwindow to 0.0.4 which breaks macOS.
+# After running `pip install -r requirements.txt`, force the fix:
+#   pip install pygetwindow==0.0.9
+pygetwindow==0.0.9             # Window management (macOS needs >=0.0.9; atomacos may downgrade — reinstall manually)
 opencv-python>=4.8.0           # Image processing for screen analysis
+
+# ── Accessibility / Screen Grounding (macOS) ─────────────────────
+atomacos>=3.0.0                # macOS Accessibility API — exact element bboxes
+                               # Requires: System Settings → Privacy → Accessibility
+
+# ── Vision layer (OmniParser v2 — cross-platform screen grounding) ───
+# Install command:
+#   pip install "numpy<2" ultralytics transformers huggingface_hub
+#
+# Platform notes:
+#   Intel Mac (x86_64) : torch max is 2.2.2 from PyPI — numpy<2 is the critical fix.
+#                        Florence-2 captioner auto-falls-back to pytesseract (OCR).
+#   Apple Silicon/Linux: pip install "torch>=2.4.0" for full Florence-2 support.
+#
+# numpy<2 is REQUIRED on all platforms — torch was compiled against NumPy 1.x ABI.
+# Models (~1.2 GB) auto-download from HuggingFace on first use. Fully offline after.
+numpy<2                        # MUST be <2 — torch compiled against NumPy 1.x ABI
+torch>=2.2.0                   # 2.2.x on Intel Mac (max available), 2.4+ on Apple Silicon
+ultralytics>=8.0.0             # YOLOv8 — OmniParser element detector
+transformers>=4.40.0           # Florence-2 captioner (needs torch>=2.4; OCR fallback on older torch)
+huggingface_hub>=0.23.0        # Model weight auto-downloader
+# easyocr>=1.7.0               # Better OCR fallback on Intel Mac — optional, ~100MB
 
 # ── Optional (install separately if needed) ───────────────────────
 # playwright>=1.40.0           # JS-rendered page fallback (run: playwright install)
