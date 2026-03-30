@@ -530,6 +530,106 @@ TOOLS = [
     },
 ]
 
+# ── Built-in recipe library ────────────────────────────────────────
+# Zero-LLM recipes for the most common system tasks.
+# Format: {"keywords": [...], "steps": [(tool_name, inputs_dict), ...]}
+# A goal matches if ANY keyword phrase appears (case-insensitive) in it.
+# Steps are executed directly — no API call, instant, 100% reliable.
+# Add "verify": (tool, inputs, expected_substr) to confirm each step worked.
+_BUILTIN_RECIPES: list[dict] = [
+    # ── Browser ───────────────────────────────────────────────────
+    {
+        "keywords": ["open chrome", "launch chrome", "start chrome", "open google chrome"],
+        "steps": [
+            ("app_control", {"app": "Google Chrome", "action": "open"}),
+        ],
+        "verify": ("app_control", {"app": "Google Chrome", "action": "check"}, "running"),
+    },
+    {
+        "keywords": ["close chrome", "quit chrome", "exit chrome", "close google chrome"],
+        "steps": [("app_control", {"app": "Google Chrome", "action": "close"})],
+    },
+    {
+        "keywords": ["open firefox", "launch firefox", "start firefox"],
+        "steps": [("app_control", {"app": "Firefox", "action": "open"})],
+        "verify": ("app_control", {"app": "Firefox", "action": "check"}, "running"),
+    },
+    {
+        "keywords": ["close firefox", "quit firefox"],
+        "steps": [("app_control", {"app": "Firefox", "action": "close"})],
+    },
+    {
+        "keywords": ["open safari", "launch safari"],
+        "steps": [("app_control", {"app": "Safari", "action": "open"})],
+        "verify": ("app_control", {"app": "Safari", "action": "check"}, "running"),
+    },
+    {
+        "keywords": ["close safari", "quit safari"],
+        "steps": [("app_control", {"app": "Safari", "action": "close"})],
+    },
+    # ── Developer tools ───────────────────────────────────────────
+    {
+        "keywords": ["open vscode", "open vs code", "open visual studio code", "launch vscode"],
+        "steps": [("app_control", {"app": "VS Code", "action": "open"})],
+        "verify": ("app_control", {"app": "VS Code", "action": "check"}, "running"),
+    },
+    {
+        "keywords": ["close vscode", "close vs code", "quit vscode"],
+        "steps": [("app_control", {"app": "VS Code", "action": "close"})],
+    },
+    {
+        "keywords": ["open terminal", "launch terminal", "open iterm", "launch iterm"],
+        "steps": [("app_control", {"app": "Terminal", "action": "open"})],
+    },
+    # ── Media & communication ─────────────────────────────────────
+    {
+        "keywords": ["open spotify", "launch spotify", "start spotify"],
+        "steps": [("app_control", {"app": "Spotify", "action": "open"})],
+        "verify": ("app_control", {"app": "Spotify", "action": "check"}, "running"),
+    },
+    {
+        "keywords": ["close spotify", "quit spotify"],
+        "steps": [("app_control", {"app": "Spotify", "action": "close"})],
+    },
+    {
+        "keywords": ["open slack", "launch slack"],
+        "steps": [("app_control", {"app": "Slack", "action": "open"})],
+    },
+    {
+        "keywords": ["close slack", "quit slack"],
+        "steps": [("app_control", {"app": "Slack", "action": "close"})],
+    },
+    {
+        "keywords": ["open discord", "launch discord"],
+        "steps": [("app_control", {"app": "Discord", "action": "open"})],
+    },
+    {
+        "keywords": ["open zoom", "launch zoom", "start zoom"],
+        "steps": [("app_control", {"app": "Zoom", "action": "open"})],
+    },
+    # ── System ────────────────────────────────────────────────────
+    {
+        "keywords": ["open finder", "launch finder", "show finder"],
+        "steps": [("app_control", {"app": "Finder", "action": "open"})],
+    },
+    {
+        "keywords": ["open notes", "launch notes"],
+        "steps": [("app_control", {"app": "Notes", "action": "open"})],
+    },
+    {
+        "keywords": ["open calculator", "launch calculator"],
+        "steps": [("app_control", {"app": "Calculator", "action": "open"})],
+    },
+    {
+        "keywords": ["take a screenshot", "capture screen", "take screenshot"],
+        "steps": [("screenshot", {})],
+    },
+    {
+        "keywords": ["lock screen", "lock the screen", "lock my screen"],
+        "steps": [("keyboard_hotkey", {"keys": ["command", "ctrl", "q"]})],
+    },
+]
+
 # ── System prompt ──────────────────────────────────────────────────
 _OS = platform.system()  # "Darwin" on Mac, "Windows", "Linux"
 _OS_LABEL = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(_OS, _OS)
@@ -901,14 +1001,66 @@ class Orchestrator:
         LOOP_BREAK_THRESHOLD = 3
         query_retry_counts: dict[str, int] = {}   # {root_word → count}
 
+        # ── Fast path 1: built-in recipe ───────────────────────────
+        # Check the hard-coded recipe library first — zero LLM, instant.
+        # Covers the ~20 most common system tasks (open/close apps, etc.).
+        try:
+            recipe_result = self._try_builtin_recipe(goal, on_step=on_step)
+            if recipe_result:
+                logger.info("Task completed via built-in recipe (no LLM used)")
+                return recipe_result
+        except Exception as e:
+            logger.debug(f"Built-in recipe check failed: {e}")
+
         # ── Recall past experience ──────────────────────────────────
-        # Look up similar tasks we've completed before and inject their
-        # lessons (shortcuts, effective sequences, antipatterns) into the
-        # system prompt so we skip the same mistakes.
+        # Look up similar tasks we've completed before.
+        # If confidence is high enough → replay directly (fast path 2).
+        # Otherwise → inject hints into system prompt (normal path).
         exp_store = self._get_experience_store()
         experience_hints = ""
         if exp_store:
             try:
+                similar = exp_store.find_similar(goal, top_k=1)
+                if similar:
+                    best = similar[0]
+                    if (
+                        best.score >= self.REPLAY_CONFIDENCE_THRESHOLD
+                        and best.success
+                        and best.key_steps
+                    ):
+                        # ── Fast path 2: experience replay ──────────
+                        # High-confidence match — try executing the
+                        # recorded steps directly without the LLM.
+                        logger.info(
+                            f"High-confidence experience found "
+                            f"(score={best.score:.2f}) — attempting replay"
+                        )
+                        replay_result = self._try_experience_replay(
+                            best, goal, on_step=on_step
+                        )
+                        if replay_result:
+                            # Save this replay as another experience
+                            # (reinforces the pattern, updates step_count)
+                            if exp_store:
+                                try:
+                                    from ultron.memory.experience_store import (
+                                        distill_experience,
+                                    )
+                                    exp = distill_experience(
+                                        goal=goal,
+                                        summary=replay_result.summary,
+                                        steps=replay_result.steps,
+                                        success=True,
+                                    )
+                                    exp_store.save(exp)
+                                except Exception:
+                                    pass
+                            return replay_result
+                        logger.info(
+                            "Experience replay failed — falling back to LLM loop"
+                        )
+
+                # Load hints for the normal LLM loop
                 experience_hints = exp_store.recall_hints(goal)
                 if experience_hints:
                     logger.info("Experience hints loaded for this task")
@@ -1892,6 +2044,260 @@ end tell
             return content
         except Exception as e:
             return f"Read failed: {e}"
+
+    # ── Confidence threshold for experience replay ─────────────────────────────
+    # Score must exceed this to skip the LLM and replay steps directly.
+    # 0.75 = "very similar goal" — safe to replay without re-reasoning.
+    REPLAY_CONFIDENCE_THRESHOLD = 0.75
+
+    # ── Step string parser ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _parse_step_str(step: str) -> tuple[str, dict] | None:
+        """Parse a key_step string into (tool_name, inputs_dict).
+
+        Handles the formats produced by distill_experience() and enhance_with_llm():
+          browser_navigate(https://example.com)
+          app_control(Google Chrome, open)
+          vision_find('query text', click=true)
+          ax_click('query text')
+          mouse_click(x, y)
+          screenshot()
+          wait(2)
+          get_current_url()
+
+        Returns None if the format is unrecognised — caller should abort replay.
+        """
+        import re
+        s = step.strip()
+
+        # screenshot() / get_current_url()  — no args
+        if re.match(r"^screenshot\(\s*\)$", s, re.I):
+            return "screenshot", {}
+        if re.match(r"^get_current_url\(\s*\)$", s, re.I):
+            return "get_current_url", {}
+
+        # wait(N)
+        m = re.match(r"^wait\(\s*([0-9.]+)\s*\)$", s, re.I)
+        if m:
+            return "wait", {"seconds": float(m.group(1))}
+
+        # browser_navigate(url_or_query)
+        m = re.match(r"^browser_navigate\((.+)\)$", s, re.I)
+        if m:
+            url = m.group(1).strip().strip("'\"")
+            return "browser_navigate", {"url_or_query": url}
+
+        # app_control(App Name, action)
+        m = re.match(r"^app_control\(([^,]+),\s*(\w+)\)$", s, re.I)
+        if m:
+            return "app_control", {
+                "app": m.group(1).strip().strip("'\""),
+                "action": m.group(2).strip().lower(),
+            }
+
+        # vision_find('query'[, click=true/false])
+        m = re.match(
+            r"^vision_find\(\s*['\"](.+?)['\"]\s*(?:,\s*click\s*=\s*(true|false))?\s*\)$",
+            s, re.I,
+        )
+        if m:
+            return "vision_find", {
+                "query": m.group(1),
+                "click": (m.group(2) or "false").lower() == "true",
+            }
+
+        # ax_click('query') / ax_find('query')
+        m = re.match(r"^(ax_click|ax_find)\(\s*['\"](.+?)['\"]\s*\)$", s, re.I)
+        if m:
+            return m.group(1).lower(), {"query": m.group(2)}
+
+        # mouse_click(x, y)
+        m = re.match(r"^mouse_click\(\s*(\d+)\s*,\s*(\d+)\s*\)$", s, re.I)
+        if m:
+            return "mouse_click", {"x": int(m.group(1)), "y": int(m.group(2))}
+
+        return None  # unrecognised format
+
+    # ── Built-in recipe matching ───────────────────────────────────────────────
+
+    def _try_builtin_recipe(
+        self, goal: str, on_step=None
+    ) -> "OrchestratorResult | None":
+        """Match goal against the built-in recipe library and execute if found.
+
+        Returns an OrchestratorResult if a recipe matched and all steps
+        succeeded, or None to signal the caller to fall back to LLM.
+        """
+        goal_lower = goal.lower().strip()
+        matched_recipe = None
+
+        for recipe in _BUILTIN_RECIPES:
+            matched_kw = next(
+                (kw for kw in recipe["keywords"] if kw in goal_lower), None
+            )
+            if matched_kw is None:
+                continue
+
+            # Reject if the goal has significant text BEYOND the keyword.
+            # Simple goals  → match:   "open chrome", "open chrome please"
+            # Multi-step    → skip:    "open chrome and close it"
+            #                          "open chrome, go to linkedin and apply"
+            import re as _re
+            remaining = goal_lower.replace(matched_kw, "").strip(" .,;-")
+            _connectors = _re.compile(
+                r"\b(and|then|also|but|after|before|go|navigate|search|"
+                r"find|apply|fill|click|open|close|quit|launch|start)\b"
+            )
+            if len(remaining) > 8 or _connectors.search(remaining):
+                logger.debug(
+                    f"Built-in recipe '{matched_kw}' skipped — "
+                    f"goal has extra content: '{remaining[:60]}'"
+                )
+                continue
+
+            matched_recipe = recipe
+            break
+
+        if not matched_recipe:
+            return None
+
+        logger.info(
+            f"Built-in recipe matched for: '{goal}' "
+            f"(keywords={matched_recipe['keywords'][:2]})"
+        )
+        steps = []
+        for tool_name, inputs in matched_recipe["steps"]:
+            try:
+                result = self._execute_tool(tool_name, inputs)
+            except Exception as exc:
+                logger.warning(f"Built-in recipe step failed: {tool_name}({inputs}) → {exc}")
+                return None  # fall back to LLM
+
+            step = {
+                "tool": tool_name, "input": inputs,
+                "output": str(result) if isinstance(result, str) else "[image]",
+                "error": None,
+            }
+            steps.append(step)
+            if on_step:
+                on_step(step)
+
+            # Hard failure → abort recipe, let LLM handle it
+            if isinstance(result, str) and any(
+                w in result.lower()
+                for w in ("failed", "error:", "fall back", "not supported")
+            ):
+                logger.warning(f"Built-in recipe step returned failure: {result[:100]}")
+                return None
+
+        # Optional verification step
+        verify = matched_recipe.get("verify")
+        if verify:
+            v_tool, v_inputs, expected = verify
+            try:
+                v_result = str(self._execute_tool(v_tool, v_inputs))
+                if expected.lower() not in v_result.lower():
+                    logger.warning(
+                        f"Built-in recipe verification failed: "
+                        f"expected '{expected}' in '{v_result[:80]}'"
+                    )
+                    return None  # something went wrong, fall back to LLM
+            except Exception as exc:
+                logger.debug(f"Built-in recipe verification error (ignored): {exc}")
+
+        summary = f"Done — completed via built-in recipe ({len(steps)} step(s))."
+        logger.info(summary)
+        return OrchestratorResult(
+            goal=goal, summary=summary, steps=steps,
+            success=True, iterations=len(steps),
+        )
+
+    # ── Experience replay ──────────────────────────────────────────────────────
+
+    def _try_experience_replay(
+        self,
+        experience: "TaskExperience",
+        goal: str,
+        on_step=None,
+    ) -> "OrchestratorResult | None":
+        """Replay a past successful experience without calling the LLM.
+
+        Parses each key_step string, executes it via _execute_tool, and
+        verifies the result.  Returns None at the first unparseable or
+        failed step so the caller can fall back to the full LLM loop.
+
+        Why this works
+        --------------
+        A high-confidence experience (score > REPLAY_CONFIDENCE_THRESHOLD)
+        means "we've done essentially this same task before and know
+        exactly what tool sequence works".  Re-reasoning with the LLM
+        would risk picking a DIFFERENT (possibly worse) path.  Direct
+        replay is faster, cheaper, and more reliable for known tasks.
+        """
+        logger.info(
+            f"Attempting experience replay "
+            f"(score={experience.score:.2f}, steps={len(experience.key_steps)})"
+        )
+
+        if not experience.key_steps:
+            logger.debug("No key_steps in experience — skipping replay")
+            return None
+
+        steps = []
+        for raw_step in experience.key_steps:
+            parsed = self._parse_step_str(raw_step)
+            if parsed is None:
+                logger.info(
+                    f"Could not parse step '{raw_step}' — aborting replay, "
+                    "falling back to LLM"
+                )
+                return None
+
+            tool_name, inputs = parsed
+            logger.info(f"Replay step: {tool_name}({inputs})")
+
+            try:
+                result = self._execute_tool(tool_name, inputs)
+            except Exception as exc:
+                logger.warning(f"Replay step raised: {exc} — falling back to LLM")
+                return None
+
+            step = {
+                "iteration": len(steps) + 1,
+                "tool": tool_name,
+                "input": inputs,
+                "output": str(result) if isinstance(result, str) else "[image]",
+                "error": None,
+            }
+            steps.append(step)
+            if on_step:
+                on_step(step)
+
+            # Failure detection: if result text says it failed, abort replay
+            if isinstance(result, str) and any(
+                w in result.lower()
+                for w in ("failed", "error:", "not found", "fall back",
+                          "not supported", "timed out")
+            ):
+                logger.warning(
+                    f"Replay step returned failure indicator: '{result[:120]}' "
+                    "— falling back to LLM"
+                )
+                return None
+
+            # Brief pause between steps (matches normal ReAct loop pacing)
+            time.sleep(0.8)
+
+        summary = (
+            f"Done — completed via experience replay "
+            f"({len(steps)} steps, no LLM calls needed)."
+        )
+        logger.info(summary)
+        return OrchestratorResult(
+            goal=goal, summary=summary, steps=steps,
+            success=True, iterations=len(steps),
+        )
 
     # ── App name → process/executable lookup (Windows needs this) ─────────────
     # Maps friendly app names to their Windows process name (Task Manager name).

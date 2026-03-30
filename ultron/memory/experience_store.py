@@ -95,10 +95,12 @@ class TaskExperience:
     key_steps:     list[str] = field(default_factory=list)
     shortcuts:     list[str] = field(default_factory=list)
     antipatterns:  list[str] = field(default_factory=list)
-    success:       bool = True
-    step_count:    int  = 0
-    timestamp:     str  = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    experience_id: str  = field(default_factory=lambda: f"exp_{uuid.uuid4().hex[:12]}")
+    success:       bool  = True
+    step_count:    int   = 0
+    timestamp:     str   = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    experience_id: str   = field(default_factory=lambda: f"exp_{uuid.uuid4().hex[:12]}")
+    # Similarity score [0.0–1.0] populated by find_similar() — not stored in DB.
+    score:         float = field(default=0.0, compare=False, repr=False)
 
     def to_storable_text(self) -> str:
         """Human-readable text stored and used for semantic search."""
@@ -216,6 +218,7 @@ class ExperienceStore:
                     step_count=int(r.metadata.get("step_count", 0)),
                     timestamp=r.metadata.get("timestamp", ""),
                     experience_id=r.metadata.get("id", ""),
+                    score=r.score,
                 )
                 experiences.append(exp)
             except Exception as e:
