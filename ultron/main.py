@@ -183,6 +183,32 @@ def calibrate(
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  DOCTOR — System health check
+# ═══════════════════════════════════════════════════════════════════
+
+
+@app.command()
+def doctor(
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show detail for every check"),
+    fix: bool = typer.Option(False, "--fix", help="Auto-open System Settings panels for permission issues"),
+):
+    """Check that Ultron's dependencies, permissions, and configuration are all healthy.
+
+    Verifies Python version, required packages, macOS permissions (Accessibility,
+    Screen Recording), API keys, ChromaDB, the embedder, and the skill library.
+
+    Examples:\n
+      ultron doctor\n
+      ultron doctor --verbose\n
+      ultron doctor --fix        # opens relevant System Settings panels automatically\n
+    """
+    from ultron.doctor import run_doctor
+    import sys
+    report = run_doctor(verbose=verbose, fix=fix)
+    raise typer.Exit(0 if report.passed else 1)
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  RUN — Orchestrator entry point (natural language → tool dispatch)
 # ═══════════════════════════════════════════════════════════════════
 

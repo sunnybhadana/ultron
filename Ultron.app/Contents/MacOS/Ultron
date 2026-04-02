@@ -1,0 +1,39 @@
+#!/bin/bash
+# Ultron.app launcher
+# Finds the project Python (venv) and exec's into it so macOS TCC
+# attributes permissions to Ultron.app, not to the calling terminal.
+
+# The project root is three levels up from MacOS/Ultron:
+#   Ultron.app/Contents/MacOS/Ultron  →  ../../..  →  project root
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJ_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+
+# Locate best Python: prefer the project venv, then system python3
+PYTHON=""
+for candidate in \
+    "$PROJ_DIR/.venv/bin/python3" \
+    "$PROJ_DIR/venv/bin/python3" \
+    "$PROJ_DIR/.venv/bin/python" \
+    "$PROJ_DIR/venv/bin/python"
+do
+    if [ -x "$candidate" ]; then
+        PYTHON="$candidate"
+        break
+    fi
+done
+
+if [ -z "$PYTHON" ]; then
+    # Fall back to whatever python3 is on PATH
+    PYTHON="$(command -v python3 2>/dev/null)"
+fi
+
+if [ -z "$PYTHON" ]; then
+    osascript -e 'display alert "Ultron: Python not found" message "Could not find Python 3 in the project virtual environment or on PATH. Please set up a venv at .venv/ inside the project directory." as critical'
+    exit 1
+fi
+
+# Change to project root so relative paths (ultron_data/, .env) resolve correctly
+cd "$PROJ_DIR"
+
+# exec replaces this shell process — macOS TCC sees Ultron.app as the authority
+exec "$PYTHON" -m ultron "$@"
