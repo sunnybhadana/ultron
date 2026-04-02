@@ -8,32 +8,65 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJ_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-# Locate best Python: prefer the project venv, then system python3
+# ── Load .env from project root ────────────────────────────────────────────
+# This lets you set PYTHON_BIN=python3.10 (or any path) in your .env file.
+ENV_FILE="$PROJ_DIR/.env"
+if [ -f "$ENV_FILE" ]; then
+    # Export only lines that look like KEY=value (skip comments and blanks)
+    set -a
+    # shellcheck disable=SC1090
+    source <(grep -E '^[A-Z_][A-Z0-9_]*=' "$ENV_FILE")
+    set +a
+fi
+
+# ── Locate Python ───────────────────────────────────────────────────────────
+# Priority order:
+#   1. PYTHON_BIN from .env  (e.g. PYTHON_BIN=python3.10)
+#   2. venv inside project root (.venv/ or venv/)
+#   3. python3 on PATH
 PYTHON=""
-for candidate in \
-    "$PROJ_DIR/.venv/bin/python3" \
-    "$PROJ_DIR/venv/bin/python3" \
-    "$PROJ_DIR/.venv/bin/python" \
-    "$PROJ_DIR/venv/bin/python"
-do
-    if [ -x "$candidate" ]; then
-        PYTHON="$candidate"
-        break
+
+if [ -n "$PYTHON_BIN" ]; then
+    # Resolve relative paths against the project root
+    case "$PYTHON_BIN" in
+        /*) PYTHON="$PYTHON_BIN" ;;          # absolute path — use as-is
+        *)  PYTHON="$(command -v "$PYTHON_BIN" 2>/dev/null)" ;;  # name on PATH
+    esac
+    if [ ! -x "$PYTHON" ]; then
+        PYTHON=""   # not found — fall through to venv search
     fi
-done
+fi
 
 if [ -z "$PYTHON" ]; then
-    # Fall back to whatever python3 is on PATH
+    for candidate in \
+        "$PROJ_DIR/.venv/bin/python3" \
+        "$PROJ_DIR/venv/bin/python3" \
+        "$PROJ_DIR/.venv/bin/python" \
+        "$PROJ_DIR/venv/bin/python"
+    do
+        if [ -x "$candidate" ]; then
+            PYTHON="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -z "$PYTHON" ]; then
     PYTHON="$(command -v python3 2>/dev/null)"
 fi
 
 if [ -z "$PYTHON" ]; then
-    osascript -e 'display alert "Ultron: Python not found" message "Could not find Python 3 in the project virtual environment or on PATH. Please set up a venv at .venv/ inside the project directory." as critical'
+    osascript -e 'display alert "Ultron: Python not found" message "Could not find Python 3. Set PYTHON_BIN=python3.10 in your .env file, or create a venv at .venv/ inside the project directory." as critical'
     exit 1
 fi
 
 # Change to project root so relative paths (ultron_data/, .env) resolve correctly
 cd "$PROJ_DIR"
 
-# exec replaces this shell process — macOS TCC sees Ultron.app as the authority
-exec "$PYTHON" -m ultron "$@"
+# Default to 'ui' when launched with no arguments (e.g. double-clicked from Finder)
+# Pass-through any explicit args when invoked from the terminal.
+if [ $# -eq 0 ]; then
+    exec "$PYTHON" -m ultron ui
+else
+    exec "$PYTHON" -m ultron "$@"
+fi

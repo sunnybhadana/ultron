@@ -307,6 +307,7 @@ def check_packages(report: DoctorReport):
         for import_name, pip_name, required in pkgs:
             importable = _can_import(import_name)
             ver        = _pkg_version(pip_name)
+            installed  = ver is not None          # metadata present even if import fails
             label      = f"[{group_name}] {pip_name}"
             ver_str    = f" ({ver})" if ver else ""
 
@@ -316,6 +317,16 @@ def check_packages(report: DoctorReport):
 
             if importable:
                 report.ok(label, f"installed{ver_str}")
+            elif installed:
+                # Package is on disk but its import raises (e.g. dependency version
+                # conflict).  Report as a warning rather than MISSING — a fallback
+                # path may still be functional (e.g. ONNX embedder when torch < 2.4).
+                report.warn(
+                    label,
+                    f"installed{ver_str} but not importable — dependency conflict "
+                    f"(e.g. requires a newer PyTorch)",
+                    fix_cmd=f"pip install --upgrade {pip_name}",
+                )
             elif required:
                 report.fail(
                     label,
@@ -714,7 +725,7 @@ def check_vector_store(report: DoctorReport):
         from ultron.vectorstore import ChromaVectorStore
         from ultron.config import UltronConfig
         store = ChromaVectorStore(persist_dir=UltronConfig.CHROMA_PERSIST_DIR)
-        collections = store._client.list_collections()
+        collections = store.client.list_collections()
         col_names = [c.name for c in collections]
         report.ok(
             "Vector store (ChromaDB)",

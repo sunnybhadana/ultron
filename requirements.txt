@@ -61,6 +61,37 @@ transformers>=4.40.0           # Florence-2 captioner (needs torch>=2.4; OCR fal
 huggingface_hub>=0.23.0        # Model weight auto-downloader
 # easyocr>=1.7.0               # Better OCR fallback on Intel Mac — optional, ~100MB
 
+# ── UI — Native desktop dashboard ────────────────────────────────
+PyQt6>=6.6.0                   # Native desktop dashboard (ultron ui)
+
+# ── Voice — offline STT / TTS / wake word ─────────────────────────
+#
+# STT (speech → text):
+#   faster-whisper uses CTranslate2 — much faster than openai-whisper on CPU.
+#   Model auto-downloads on first use:
+#     Intel Mac / CPU-only  → medium  (~1.5 GB)
+#     NVIDIA GPU (CUDA)     → large-v3 (~3 GB)
+#
+faster-whisper>=1.0.0          # Offline Whisper STT — Hindi, English, Hinglish
+sounddevice>=0.4.6             # Cross-platform audio capture (mic input)
+#
+# TTS (text → speech):
+#   pyttsx3 uses the OS built-in voices — no download needed.
+#   For Hindi voice:
+#     macOS  : already has Lekha (System Preferences → Accessibility → Spoken Content)
+#     Windows: Settings → Time & Language → Speech → Add voices → Hindi (India)
+#     Linux  : sudo apt install espeak-ng-data  (basic; mbrola gives better quality)
+#
+pyttsx3>=2.90                  # Offline TTS — Hindi (Lekha/Hemant) + English
+#
+# Wake word detection:
+#   silero-VAD runs on the mic stream continuously with near-zero CPU.
+#   torch is already listed above (Vision layer) — no extra download.
+#   keyboard enables the Ctrl+Shift+U / Cmd+Shift+U hotkey fallback.
+#
+torchaudio>=2.2.0              # Required by silero-VAD hub loader
+keyboard>=0.13.5               # Global hotkey fallback for wake word
+
 # ── Optional (install separately if needed) ───────────────────────
 # playwright>=1.40.0           # JS-rendered page fallback (run: playwright install)
 # textract                     # Legacy .doc support

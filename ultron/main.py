@@ -183,6 +183,104 @@ def calibrate(
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  UI — Native desktop dashboard
+# ═══════════════════════════════════════════════════════════════════
+
+
+@app.command()
+def ui():
+    """Open the Ultron native desktop dashboard (PyQt6).
+
+    Shows skills, health checks, permissions, voice controls, and settings
+    in a dark-themed native window. Requires PyQt6:
+
+      pip install PyQt6\n
+
+    Examples:\n
+      ultron ui\n
+    """
+    try:
+        from ultron.ui.dashboard import launch
+        launch()
+    except ImportError:
+        console.print(
+            "[red]PyQt6 not installed.[/red]\n"
+            "Run: [bold cyan]pip install PyQt6[/bold cyan]"
+        )
+        raise typer.Exit(1)
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  VOICE — Voice agent (CLI mode, no UI)
+# ═══════════════════════════════════════════════════════════════════
+
+
+@app.command()
+def voice(
+    language: Optional[str] = typer.Option(
+        None, "--lang", "-l",
+        help="Force response language: 'hi' (Hindi) | 'en' (English) | None = auto (Hinglish)"
+    ),
+    wake_word: str = typer.Option(
+        "ultron", "--wake", "-w",
+        help="Wake word to listen for (default: 'ultron')"
+    ),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+):
+    """Start Ultron's voice agent in the terminal.
+
+    Listens for the wake word, transcribes your command via Whisper (offline),
+    processes it through the agent pipeline, and speaks the response back using
+    the OS built-in voices (Hindi / English / Hinglish auto-switch).
+
+    Requires:
+      pip install faster-whisper sounddevice pyttsx3\n
+
+    Examples:\n
+      ultron voice                    # auto-detect language\n
+      ultron voice --lang hi          # Hindi responses\n
+      ultron voice --lang en          # English responses\n
+      ultron voice --wake "jarvis"    # custom wake word\n
+    """
+    setup_logging(verbose)
+
+    # Dependency check before starting
+    missing = []
+    for pkg, imp in [("faster-whisper", "faster_whisper"), ("sounddevice", "sounddevice"), ("pyttsx3", "pyttsx3")]:
+        try:
+            __import__(imp)
+        except ImportError:
+            missing.append(pkg)
+
+    if missing:
+        console.print(
+            f"[red]Missing packages:[/red] {', '.join(missing)}\n"
+            f"Run: [bold cyan]pip install {' '.join(missing)}[/bold cyan]"
+        )
+        raise typer.Exit(1)
+
+    from ultron.voice.voice_agent import VoiceAgent
+
+    console.print(Panel(
+        f"[bold cyan]Ultron Voice Agent[/bold cyan]\n\n"
+        f"  Wake word : [bold]{wake_word}[/bold]\n"
+        f"  Language  : [bold]{language or 'auto (Hindi + English)'}[/bold]\n"
+        f"  Shortcut  : [bold]{'Cmd' if __import__('platform').system() == 'Darwin' else 'Ctrl'}+Shift+U[/bold]\n\n"
+        f"[dim]Say '{wake_word}' or press the shortcut to activate.[/dim]\n"
+        f"[dim]Press Ctrl+C to quit.[/dim]",
+        title="🎤 Voice Mode",
+        border_style="cyan",
+    ))
+
+    agent = VoiceAgent(language=language, wake_word=wake_word)
+    try:
+        agent.start(block=True)
+    except KeyboardInterrupt:
+        agent.stop()
+        console.print("\n[dim]Voice agent stopped.[/dim]")
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  DOCTOR — System health check
 # ═══════════════════════════════════════════════════════════════════
 
